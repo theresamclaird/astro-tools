@@ -2,7 +2,7 @@
 """
 Ingest new Seestar data into the Astro archive.
 
-    astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH]
+    astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH] [--site TAG]
 
 SOURCE is a Seestar "MyWorks" folder, or any folder containing Seestar output
 (the telescope's storage, a copy on another drive, ...). Subfolders are searched.
@@ -12,12 +12,26 @@ or a GNOME network mount). The archive likewise defaults to $ASTRO_ARCHIVE, else
 mounted drive named Astro.
 
 What it does
-  * Light frames   -> Targets/<target>/raw/<evening-date>_<scope>[_mosaic]_<filter>/
+  * Light frames   -> Targets/<target>/raw/<evening-date>_<scope>[-<SITE>][_mosaic]_<filter>/
     per-frame JPGs -> .../previews/            (skip with --no-previews)
   * On-scope stacks-> Targets/<target>/seestar-stacks/
   * Moon/Sun video & photos -> Targets/Moon|Sun/raw/<evening-date>_<scope>/
   The "evening date" is the date the night started: frames taken before noon
-  belong to the previous date. The scope (S50/S30) is read from the FITS header.
+  belong to the previous date. The scope (S50/S30) is read from each frame's
+  FITS header, so one folder may mix frames from different scopes.
+
+Sites
+  Frames from a second location get a site tag after the scope, e.g.
+  2026-11-22_S30-TX_LP, so they are never stacked with home frames. Home frames
+  stay untagged. The site comes from the header's SITELAT/SITELONG, matched to
+  the nearest entry (within 50 km) in _tools/sites.tsv:
+      # tag <TAB> latitude <TAB> longitude      ("-" = home, no tag)
+      -	47.7	-122.2
+      TX	31.5	-99.4
+  A frame whose location matches no entry is not copied (reported as an unknown
+  site). Without sites.tsv nothing is tagged, but frames from locations more
+  than 50 km apart stop the ingest. --site TAG (or --site home) sets the site
+  for every light frame and ignores the header.
 
 Safety
   * Copies only. Never deletes or modifies anything in SOURCE.
@@ -34,7 +48,8 @@ Stacking queue
   stacks the queued targets and removes what it handled; `astro-nightly` runs
   ingest, backup and that stack step in one go.
 
-Exit status: 0 done (or nothing new), 1 failures or unresolved conflicts,
+Exit status: 0 done (or nothing new), 1 failures, unresolved conflicts or frames
+from an unknown site,
 2 cancelled at the confirmation prompt.
 
 Target names
@@ -89,7 +104,9 @@ STACK = re.compile(r"^Stacked_\d+_(?P<mosaic>mosaic_)?(?P<obj>.+?)_(?P<exp>[\d.]
                    r"(?P<d>\d{8})-(?P<t>\d{6})(?P<thn>_thn)?\.(?P<ext>fit|fits|jpg)$")
 SOLSYS = re.compile(r"^(?P<d>\d{4}-\d{2}-\d{2})-(?P<t>\d{6})-(?P<obj>Lunar|Solar|[A-Za-z]+)(?P<raw>-RAW)?"
                     r"(?P<thn>_thn)?\.(?P<ext>jpg|png|mp4|avi|avi\.txt|ser)$")
+DUP = re.compile(r"^(?P<base>(?:Light|Stacked)_.+)_\d+\.(?P<ext>fit|fits|jpg)$")   # name_1.fit copies
 GiB = 1024 ** 3
+SITE_RADIUS_KM = 50.0
 
 
 def night(d8, t6):
@@ -136,6 +153,46 @@ def scope_from_path(path):
     return None
 
 
+def km_between(a, b):
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def site_coords(hdr):
+    try:
+        return float(hdr["SITELAT"]), float(hdr["SITELONG"])
+    except (KeyError, ValueError):
+        return None
+
+
+def load_sites(archive):
+    """[(tag, (lat, lon))] from _tools/sites.tsv; tag "" is home (untagged)."""
+    path = os.path.join(archive, "_tools", "sites.tsv")
+    sites = []
+    if os.path.isfile(path):
+        for line in open(path, encoding="utf-8"):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            f = line.split()
+            if len(f) < 3:
+                continue
+            tag = "" if f[0] in ("-", "home") else f[0].upper()
+            sites.append((tag, (float(f[1]), float(f[2]))))
+    return sites
+
+
+def site_tag(coords, sites):
+    """Tag for the nearest site within SITE_RADIUS_KM, "" for home, None if no site matches."""
+    best = None
+    for tag, c in sites:
+        d = km_between(coords, c)
+        if d <= SITE_RADIUS_KM and (best is None or d < best[0]):
+            best = (d, tag)
+    return best[1] if best else None
+
+
 class TargetResolver:
     def __init__(self, archive):
         self.tdir = os.path.join(archive, "Targets")
@@ -164,23 +221,51 @@ class TargetResolver:
         return key
 
 
-def plan(sources, archive, previews):
-    res = TargetResolver(archive)
-    items = {}          # dst(rel) -> src
-    conflicts, unknown, thumbs = [], [], 0
-    scope_cache = {}
+class Plan:
+    def __init__(self):
+        self.todo, self.already, self.conflicts, self.unknown = [], 0, [], []
+        self.thumbs, self.dups, self.new_targets = 0, 0, set()
+        self.unknown_site = []     # (src, coords)
+        self.spread = None         # (coords a, coords b) when sites.tsv is missing and frames are far apart
+        self.no_coords = 0         # light frames without SITELAT/SITELONG (filed as home)
 
-    def dir_scope(dirpath, fitpath=None):
-        if dirpath not in scope_cache or (scope_cache[dirpath] is None and fitpath):
-            sc = scope_from_header(fits_header(fitpath)) if fitpath else None
-            scope_cache[dirpath] = sc or scope_from_path(dirpath)
-        return scope_cache[dirpath]
+
+def plan(sources, archive, previews, site=None):
+    """site: None = from headers; "" = home for everything; "TX" etc. = that tag for everything."""
+    res = TargetResolver(archive)
+    sites = load_sites(archive)
+    P = Plan()
+    items = {}          # dst(rel) -> src
+    seen_coords = []    # distinct locations seen (only used without sites.tsv)
+
+    def frame_info(dirpath, fitname):
+        """(scope, site tag or None for unknown site, coords) of one FITS frame."""
+        hdr = fits_header(os.path.join(dirpath, fitname))
+        sc = scope_from_header(hdr) or scope_from_path(dirpath) or "Seestar"
+        coords = site_coords(hdr)
+        if site is not None:
+            return sc, site, coords
+        if coords is None:
+            P.no_coords += 1
+            return sc, "", None
+        if sites:
+            return sc, site_tag(coords, sites), coords
+        if not any(km_between(coords, c) <= SITE_RADIUS_KM for c in seen_coords):
+            seen_coords.append(coords)
+            if len(seen_coords) == 2:
+                P.spread = tuple(seen_coords)
+        return sc, "", coords
 
     for src_root in sources:
         for dp, dns, fns in os.walk(src_root):
             dns[:] = [d for d in dns if d not in JUNK_DIRS and not d.startswith(".")]
-            fits_here = sorted(f for f in fns if f.lower().endswith((".fit", ".fits")) and not f.startswith("._"))
-            first_fit = os.path.join(dp, fits_here[0]) if fits_here else None
+            here = set(fns)
+            info = {}   # frame stem -> (scope, site, coords), so previews follow their frame
+            for n in sorted(fns):
+                m = LIGHT.match(n)
+                if m and m.group("ext") != "jpg" and not n.startswith("._"):
+                    info[n.rsplit(".", 1)[0]] = frame_info(dp, n)
+            dir_default = next(iter(info.values()), (scope_from_path(dp) or "Seestar", "", None))
             for n in fns:
                 if n.startswith("._") or n == ".DS_Store" or n.endswith(".partial"):
                     continue
@@ -191,9 +276,16 @@ def plan(sources, archive, previews):
                         continue
                     if m.group("ext") == "jpg" and not previews:
                         continue
-                    sc = dir_scope(dp, first_fit) or "Seestar"
-                    sess = "%s_%s%s_%s" % (night(m.group("d"), m.group("t")), sc,
-                                           "_mosaic" if m.group("mosaic") else "", m.group("filt").upper())
+                    stem = n.rsplit(".", 1)[0]
+                    if m.group("thn"):
+                        stem = stem[:-4]
+                    sc, tag, coords = info.get(stem, dir_default)
+                    if tag is None:
+                        if m.group("ext") != "jpg":
+                            P.unknown_site.append((src, coords))
+                        continue
+                    sess = "%s_%s%s%s_%s" % (night(m.group("d"), m.group("t")), sc, "-" + tag if tag else "",
+                                             "_mosaic" if m.group("mosaic") else "", m.group("filt").upper())
                     tgt = res.folder(m.group("obj"))
                     sub = "previews/" if m.group("ext") == "jpg" else ""
                     dst = "Targets/%s/raw/%s/%s%s" % (tgt, sess, sub, n)
@@ -201,39 +293,61 @@ def plan(sources, archive, previews):
                     m = STACK.match(n)
                     if m:
                         if m.group("thn"):
-                            thumbs += 1
+                            P.thumbs += 1
                             continue
                         dst = "Targets/%s/seestar-stacks/%s" % (res.folder(m.group("obj")), n)
                     else:
                         m = SOLSYS.match(n)
                         if m:
                             if m.group("thn"):
-                                thumbs += 1
+                                P.thumbs += 1
                                 continue
                             d8 = m.group("d").replace("-", "")
                             sc = scope_from_path(dp) or "Seestar"
                             dst = "Targets/%s/raw/%s_%s/%s" % (res.folder(m.group("obj")),
                                                                night(d8, m.group("t")), sc, n)
                         else:
-                            unknown.append(src)
+                            d = DUP.match(n)
+                            base = d and "%s.%s" % (d.group("base"), d.group("ext"))
+                            if base and base in here and files_equal(src, os.path.join(dp, base)):
+                                P.dups += 1     # an extra copy of a file that is ingested under its own name
+                            else:
+                                P.unknown.append(src)
                             continue
                 if dst in items:
                     if os.path.getsize(items[dst]) != os.path.getsize(src):
-                        conflicts.append((src, dst, "two different source files map to the same name"))
+                        P.conflicts.append((src, dst, "two different source files map to the same name"))
                     continue
                 items[dst] = src
 
-    todo, already = [], 0
     for dst, src in sorted(items.items()):
         full = os.path.join(archive, dst)
         if os.path.exists(full):
             if os.path.getsize(full) == os.path.getsize(src):
-                already += 1
+                P.already += 1
             else:
-                conflicts.append((src, dst, "a different file with this name is already in the archive"))
+                P.conflicts.append((src, dst, "a different file with this name is already in the archive"))
         else:
-            todo.append((src, dst))
-    return todo, already, conflicts, unknown, thumbs, res.new
+            P.todo.append((src, dst))
+    P.new_targets = res.new
+    return P
+
+
+def files_equal(a, b):
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(8 * 1024 * 1024), fb.read(8 * 1024 * 1024)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def exposure_s(name):
+    m = LIGHT.match(os.path.basename(name))
+    return float(m.group("exp").rstrip("s")) if m else 10.0
 
 
 def copy_verify(src, dst_full):
@@ -349,7 +463,11 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="show what would be copied, change nothing")
     ap.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
     ap.add_argument("--no-previews", action="store_true", help="skip the per-frame JPG previews")
+    ap.add_argument("--site", help="site tag for every light frame, ignoring the headers (e.g. TX; 'home' = untagged)")
     a = ap.parse_args()
+    site = None
+    if a.site is not None:
+        site = "" if a.site.strip().lower() in ("home", "-", "") else re.sub(r"[^A-Za-z0-9]", "", a.site).upper()
 
     if not a.sources:
         a.sources = [SOURCE_DEFAULT]
@@ -361,26 +479,46 @@ def main():
             sys.exit("Source folder not found: %s (is the Seestar connected and mounted?)" % s)
 
     print("Scanning %s ..." % ", ".join(a.sources))
-    todo, already, conflicts, unknown, thumbs, new_targets = plan(a.sources, a.archive, not a.no_previews)
+    P = plan(a.sources, a.archive, not a.no_previews, site)
+    todo, already, conflicts, unknown, thumbs, new_targets = P.todo, P.already, P.conflicts, P.unknown, P.thumbs, P.new_targets
+
+    if P.spread:
+        (la1, lo1), (la2, lo2) = P.spread
+        sys.exit("These frames come from more than one location (%.2f, %.2f and %.2f, %.2f, %.0f km apart),\n"
+                 "and %s has no _tools/sites.tsv to tell them apart. Add one, e.g.\n"
+                 "    -\t<home lat>\t<home lon>\n    TX\t<lat>\t<lon>\n"
+                 "or ingest each location separately with --site." % (la1, lo1, la2, lo2,
+                 km_between(*P.spread), a.archive))
 
     by = collections.OrderedDict()
     for src, dst in todo:
         parts = dst.split("/")
         key = "/".join(parts[1:4]) if parts[2] == "raw" else "/".join(parts[1:3])
-        c = by.setdefault(key, [0, 0, 0])
+        c = by.setdefault(key, [0, 0, 0, 0.0])
         c[0] += 1
         c[1] += os.path.getsize(src)
         if dst.lower().endswith((".fit", ".fits")) and parts[2] == "raw":
             c[2] += 1
+            c[3] += exposure_s(dst)
     total = sum(os.path.getsize(s) for s, _ in todo)
     print("\nNew files to add: %d (%.1f GiB)   already in archive: %d" % (len(todo), total / GiB, already))
-    for k, (n, b, nf) in by.items():
-        extra = "  (%d light frames, %.1f h at 10 s)" % (nf, nf * 10 / 3600) if nf else ""
+    for k, (n, b, nf, secs) in by.items():
+        extra = "  (%d light frames, %.1f h)" % (nf, secs / 3600) if nf else ""
         print("  %6d  %7.2f GiB  %s%s" % (n, b / GiB, k, extra))
     for t in sorted(new_targets):
         print("  NEW TARGET FOLDER: Targets/%s  (rename later to add a common name, keeping the '%s' prefix)" % (t, t))
     if thumbs:
         print("  (skipping %d Seestar thumbnails)" % thumbs)
+    if P.dups:
+        print("  (skipping %d duplicate copies such as name_1.fit, identical to a file of the same name without _1)" % P.dups)
+    if P.no_coords and site is None and load_sites(a.archive):
+        print("  (%d light frame(s) have no site coordinates in the header; filed as home)" % P.no_coords)
+    if P.unknown_site:
+        locs = collections.Counter("%.2f, %.2f" % c for _, c in P.unknown_site)
+        print("\nUNKNOWN SITE (not copied): %d light frame(s) from a location not in _tools/sites.tsv:" % len(P.unknown_site))
+        for loc, n in locs.most_common():
+            print("    %6d frame(s) at %s" % (n, loc))
+        print("  Add the site to _tools/sites.tsv (tag, latitude, longitude) or use --site, then re-run.")
     if unknown:
         print("\nNot recognized as Seestar output (left alone): %d file(s)" % len(unknown))
         for u in unknown[:15]:
@@ -393,7 +531,7 @@ def main():
             print("   %s\n     -> %s: %s" % (s, d, why))
     if not todo:
         print("\nNothing new to ingest.")
-        return 0 if not conflicts else 1
+        return 0 if not (conflicts or P.unknown_site) else 1
     if a.dry_run:
         print("\nDry run: nothing was copied.")
         return 0
@@ -462,6 +600,9 @@ def main():
             print("   %s: %s" % (s, e))
         return 1
     print("Source files were not touched. Back up with:  astro-backup")
+    if P.unknown_site:
+        print("(%d frame(s) from an unknown site were left out; see above.)" % len(P.unknown_site))
+        return 1
     return 0
 
 

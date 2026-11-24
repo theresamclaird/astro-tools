@@ -52,7 +52,7 @@ Inside the archive, each target has `raw/<night>/` (light frames), `seestar-stac
    astro-ingest --dry-run
    ```
 
-4. Check the list. Each night lands in `Targets/<target>/raw/<evening-date>_<scope>[_mosaic]_<filter>/`. Frames taken after midnight belong to the evening the session started.
+4. Check the list. Each night lands in `Targets/<target>/raw/<evening-date>_<scope>[-<SITE>][_mosaic]_<filter>/`. Frames taken after midnight belong to the evening the session started.
 5. Copy for real:
 
    ```bash
@@ -68,6 +68,31 @@ What else it does:
 - `MANIFEST.sha256` gains a line per new file. The backups are verified against it.
 - A new target gets a folder named by its catalogue id (`NGC7000`). Rename it to add a common name, keeping the prefix: `NGC7000_North-America-Nebula`.
 - It prints progress every 30 s and stops after 20 failures in a row, which almost always means the USB connection dropped. Reseat the cable and run it again.
+
+### Ingesting Starfront (Texas) data
+
+The rental S30 Pro's frames carry the site's coordinates in their headers, so they are tagged `-TX` and kept apart from home nights (`2026-11-22_S30-TX_LP` beside `2026-11-22_S30_LP`). One-time setup: create `<archive>/_tools/sites.tsv` with one line per site, tab-separated:
+
+```
+# tag	latitude	longitude	("-" = home, untagged)
+-	<home lat>	<home lon>
+TX	31.55	-99.38
+```
+
+Read the coordinates off a frame (`SITELAT`, `SITELONG`):
+
+```bash
+head -c 2880 file.fit | fold -w 80 | grep SITE
+```
+
+Then ingest the downloaded folder like any other source:
+
+```bash
+astro-ingest /srv/wip/Astrophotography/Seestar_Fit_<date> --dry-run
+astro-ingest /srv/wip/Astrophotography/Seestar_Fit_<date>
+```
+
+What the S30 Pro's frames look like (checked on the first download, November 2026): native Seestar names (`Light_IC 443_10.0s_LP_20261123-023209.fit`), filename times in Central local time (the header's `DATE-OBS` is UTC, six hours later), `EQMODE = 1`, 10 s subs, 3840 × 2160 frames of about 16.6 MB. An app download is one flat folder, may also hold frames from other scopes, and may contain `name_1.fit` duplicates; `astro-ingest` handles all three.
 
 **Don't clear the Seestar yet.** Until step 2 runs, the Seestar holds the only other copy of the night.
 

@@ -247,7 +247,11 @@ NEED_GB=$(( BIGGEST * 19 / 1024 + BIGGEST * 50 / 1024 + BIGGEST * 80 / 100 * 110
 mkdir -p "$WORK_ROOT" 2>/dev/null || true
 FREE_GB=$(( $(df -Pk "$WORK_ROOT" | awk 'NR==2{print $4}') / 1024 / 1024 ))
 echo
-echo "$TOTAL frames ($(( TOTAL * 10 / 3600 )) h at 10 s), $(( BYTES / 1024 / 1024 )) GB raw, scope/filter $KEY"
+# Integration from each frame's exposure in its file name (10 s if it can't be read).
+SECS=$(for d in "${SEL[@]}"; do find "$d" -maxdepth 1 -name '*.fit'; done | sed 's#.*/##' |
+  awk '{ if (match($0, /_[0-9.]+s_[A-Za-z0-9]+_[0-9]{8}-[0-9]{6}\.fit$/)) { e = substr($0, RSTART + 1); sub(/s_.*/, "", e); s += e } else s += 10 }
+       END { printf "%d", s }')
+echo "$TOTAL frames ($(awk -v s="$SECS" 'BEGIN { printf "%.1f", s / 3600 }') h), $(( BYTES / 1024 / 1024 )) GB raw, scope/filter $KEY"
 echo "${#REUSE[@]} stored master(s) reused, $NBATCH new batch(es) to stack, $NMASTERS master(s) in the result"
 [ "$NBATCH" -gt 0 ] && echo "Scratch: $WORK_ROOT  (~${NEED_GB} GB needed at peak for the largest new batch, ${FREE_GB} GB free)"
 [ "$NBATCH" -eq 0 ] || [ "$FREE_GB" -gt "$NEED_GB" ] || echo "WARNING: scratch space looks tight; the canvas size decides the real figure."

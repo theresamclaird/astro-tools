@@ -106,18 +106,30 @@ Every command takes `--help`.
 ### astro-ingest
 
 ```
-astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH]
+astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH] [--site TAG]
 ```
 
 `SOURCE` is a Seestar `MyWorks` folder (or anything containing Seestar output);
 subfolders are searched. With no `SOURCE`, `ASTRO_SOURCE` is used
 (default `/Volumes/Seestar/MyWorks`).
 
-- Light frames → `Targets/<target>/raw/<evening-date>_<scope>[_mosaic]_<filter>/`,
+- Light frames → `Targets/<target>/raw/<evening-date>_<scope>[-<SITE>][_mosaic]_<filter>/`,
   with the per-frame JPGs in `previews/`.
 - The **evening date** is the date the night started: frames taken before noon
   belong to the previous date, so one night is one folder.
-- The **scope** (S50 / S30) is read from each frame's FITS header.
+- The **scope** (S50 / S30) is read from each frame's FITS header, so one
+  folder can mix frames from different scopes (an app download often does).
+- **Sites:** frames from a second location get a site tag after the scope
+  (`2026-11-22_S30-TX_LP`), so `astro-stack` never mixes them with home frames.
+  Home frames stay untagged, so existing folders are unchanged. The site comes
+  from the header's `SITELAT`/`SITELONG`, matched to the nearest entry within
+  50 km in `<archive>/_tools/sites.tsv` (`tag<TAB>latitude<TAB>longitude`,
+  tag `-` for home). Frames from a location that isn't listed are not copied
+  and are reported as an unknown site. Without `sites.tsv` nothing is tagged,
+  and frames from two locations more than 50 km apart stop the ingest.
+  `--site TX` (or `--site home`) sets the site for every frame instead.
+- Extra copies the Seestar app makes as `name_1.fit` are skipped when they're
+  identical to `name.fit`.
 - On-scope stacks → `seestar-stacks/`. Moon/Sun video and photos →
   `Targets/Moon|Sun/raw/<evening-date>_<scope>/`.
 - **Target names:** Seestar names are matched to existing folders by catalog id
@@ -132,8 +144,8 @@ subfolders are searched. With no `SOURCE`, `ASTRO_SOURCE` is used
 - **Stacking queue:** each night that received light frames is appended to
   `<archive>/_tools/stack-queue.tsv` for `astro-stack --changed`. It isn't
   backed up (it's working state, not data).
-- Exit status: 0 done or nothing new, 1 failures or conflicts, 2 cancelled at
-  the confirmation prompt.
+- Exit status: 0 done or nothing new, 1 failures, conflicts or unknown-site
+  frames, 2 cancelled at the confirmation prompt.
 
 ### astro-backup
 
@@ -429,6 +441,7 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
       notes.md                               sessions table + your notes
   _tools/
     targets.tsv                              optional extra name mappings
+    sites.tsv                                observing sites for site tags
     logs/                                    astro-backup logs
 ```
 
