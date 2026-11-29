@@ -152,6 +152,50 @@ class ScanTest(unittest.TestCase):
         ngc = self.target(d, "NGC281")["sessions"][0]
         self.assertFalse(ngc["backed_up"])
 
+    def full_check_log(self, name, start, gib, verify_after, took, complete=True):
+        t = lambda ts: datetime.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+        text = ("=== %s backup %s -> atlas:/x (full verification)\nArchive: ~%d GiB   Free at destination: 1 GiB\n"
+                "=== %s copy complete\n=== %s verifying all 10 files (the destination checksums its own disks)\n"
+                % (log_time(start), self.arc, gib, t(start + verify_after), t(start + verify_after)))
+        if complete:
+            text += "Verified: all 10 files in the manifest match the archive.\n=== %s BACKUP COMPLETE\n" % log_time(
+                start + verify_after + took)
+        write(os.path.join(self.arc, "_tools", "logs", name), text)
+
+    def test_full_check_rate_and_running_status(self):
+        day = 86400
+        self.full_check_log("backup-a.log", time.time() - 9 * day, 800, 60, 800 / 25 * 60)    # 25 GiB/min
+        self.full_check_log("backup-b.log", time.time() - 8 * day, 900, 60, 900 / 30 * 60)    # 30 GiB/min
+        self.full_check_log("backup-c.log", time.time() - 7 * day, 1000, 60, 1000 / 10 * 60)  # a slow outlier
+        self.full_check_log("backup-d.log", time.time() - 3600, 1100, 30, 0, complete=False)  # running now
+        old = time.time() - 3000
+        os.utime(os.path.join(self.arc, "_tools", "logs", "backup-d.log"), (old, old))      # silent for 50 min
+        runs = archive_index.parse_backups(self.arc, "atlas:/x")["runs"]
+        self.assertEqual(runs[0]["status"], "failed")              # no backup process: it did not finish
+        runs = archive_index.parse_backups(self.arc, "atlas:/x", backup_active=True)["runs"]
+        self.assertEqual(runs[0]["status"], "running")             # a backup process is alive: still going
+        self.assertEqual(runs[0]["archive_gib"], 1100)
+        rate, n = archive_index.verify_rate(runs, "atlas:/x")
+        self.assertEqual(n, 3)
+        self.assertAlmostEqual(rate * 60, 25, places=3)            # the median, not the outlier
+        self.assertEqual(archive_index.verify_rate(runs, "/elsewhere"), (None, 0))
+
+    def test_retired_destination_is_never_primary(self):
+        self.backup_log("backup-1.log", time.time() - 86400 * 30, dest="/media/usb")
+        self.backup_log("backup-2.log", time.time() - 86400 * 40)
+        d = archive_index.scan(self.arc, None, None, retired=("/media/usb",))
+        dests = {x["dest"]: x for x in d["backups"]["destinations"]}
+        self.assertTrue(dests["/media/usb"]["retired"])
+        self.assertEqual(d["backup_primary"], "atlas:/x")       # newest active one, not the retired one
+        self.assertEqual(d["backups"]["destinations"][-1]["dest"], "/media/usb")
+        d = archive_index.scan(self.arc, None, "atlas:/x", retired=("atlas:/x",))
+        self.assertFalse({x["dest"]: x for x in d["backups"]["destinations"]}["atlas:/x"]["retired"])  # never the primary
+
+    def test_clock_after_midnight(self):
+        start = datetime.datetime(2026, 11, 29, 23, 50, 0).timestamp()
+        self.assertEqual(archive_index.clock_after(start, "23:55:00") - start, 300)
+        self.assertEqual(archive_index.clock_after(start, "00:10:00") - start, 1200)
+
     def test_incoming_and_queue(self):
         d = self.scan()
         self.assertEqual([(i["name"], i["files"], i["bytes"]) for i in d["incoming"]], [("Seestar_Fit_x", 1, 5)])

@@ -29,6 +29,10 @@ README_NIGHT = re.compile(r"^\s+(?P<session>\d{4}-\d{2}-\d{2}_\S+)\s+(?P<frames>
 LOG_HEAD = re.compile(r"^=== (?P<when>\w{3} \w{3} +\d+ \d+:\d+:\d+ [AP]M \w+ \d{4}) backup (?P<src>\S+) -> "
                       r"(?P<dest>.+?)(?: \((?P<mode>[^)]*)\))?$")
 LOG_VERIFIED = re.compile(r"^Verified: all (?P<n>\d+) file")
+LOG_ARCHIVE = re.compile(r"^Archive: ~(?P<gib>\d+) GiB")
+# A check of the whole backup: "verifying all N files ..." (and, in early logs, "verifying N files (the NAS ...")
+LOG_VERIFY_ALL = re.compile(r"^=== (?P<hms>\d\d:\d\d:\d\d) verifying (?:all \d+ files|\d+ files \(the NAS)")
+LOG_COMPLETE = re.compile(r"^=== (?P<when>.+) BACKUP COMPLETE\s*$")
 
 WEB_IMAGES = {".jpg", ".jpeg", ".png"}
 PIL_IMAGES = WEB_IMAGES | {".tif", ".tiff"}
@@ -336,8 +340,58 @@ def resolve_nights(products, target, sessions_by_target, sessions_by_name):
         p["unresolved_nights"] = missing
 
 
-def parse_backups(archive, nas_dest=None):
-    """Backup runs from _tools/logs/backup-*.log, newest first."""
+def _log_date(when):
+    when = re.sub(r" [A-Z]{2,5} (\d{4})$", r" \1", when.strip())
+    try:
+        return datetime.datetime.strptime(when, "%a %b %d %I:%M:%S %p %Y").timestamp()
+    except ValueError:
+        return None
+
+
+def clock_after(start, hms):
+    """The timestamp of time-of-day hms on the day of start (or the day after, past midnight)."""
+    d = datetime.datetime.fromtimestamp(start)
+    h, m, sec = (int(x) for x in hms.split(":"))
+    t = d.replace(hour=h, minute=m, second=sec, microsecond=0)
+    if t.timestamp() < start - 60:
+        t += datetime.timedelta(days=1)
+    return t.timestamp()
+
+
+def parse_backup_log(text):
+    """Archive size and when a whole-backup check started, from (the start of) a backup log."""
+    out = {"archive_gib": None, "verify_all_hms": None}
+    for line in text.splitlines():
+        m = LOG_ARCHIVE.match(line)
+        if m:
+            out["archive_gib"] = int(m.group("gib"))
+        m = LOG_VERIFY_ALL.match(line)
+        if m:
+            out["verify_all_hms"] = m.group("hms")
+    return out
+
+
+def verify_rate(runs, dest, samples=5):
+    """GiB per second at which dest checked the whole backup, the median of its last few full checks."""
+    rates = []
+    for r in runs:                                   # newest first
+        if r["dest"] == dest and r["status"] == "ok" and r.get("verify_start") and r.get("end") and r.get("archive_gib"):
+            secs = r["end"] - r["verify_start"]
+            if secs > 30:
+                rates.append(r["archive_gib"] / secs)
+        if len(rates) >= samples:
+            break
+    if not rates:
+        return None, 0
+    rates.sort()
+    return rates[len(rates) // 2], len(rates)
+
+
+def parse_backups(archive, nas_dest=None, backup_active=False, retired=()):
+    """Backup runs from _tools/logs/backup-*.log, newest first.
+
+    backup_active: a backup process is running now, so the newest unfinished run is in progress
+    (a whole-backup check writes nothing to its log for most of an hour)."""
     runs = []
     ldir = os.path.join(archive, "_tools", "logs")
     for fname, e in _files(ldir):
@@ -352,7 +406,9 @@ def parse_backups(archive, nas_dest=None):
         lines = text.splitlines()
         run = {"log": os.path.relpath(path, archive), "dest": None, "mode": None, "start": None,
                "complete": "BACKUP COMPLETE" in text, "verified": None, "errors": 0,
-               "log_mtime": e.stat().st_mtime}
+               "log_mtime": e.stat().st_mtime, "end": None, "verify_start": None}
+        facts = parse_backup_log(text)
+        run["archive_gib"] = facts["archive_gib"]
         for line in lines:
             m = LOG_HEAD.match(line)
             if m and run["start"] is None:
@@ -366,18 +422,24 @@ def parse_backups(archive, nas_dest=None):
             m = LOG_VERIFIED.match(line)
             if m:
                 run["verified"] = line.strip()
+            m = LOG_COMPLETE.match(line)
+            if m:
+                run["end"] = _log_date(m.group("when"))
             if "rsync error" in line or "MISMATCH" in line or "FAILED" in line.upper().split(":")[0]:
                 run["errors"] += 1
         if run["start"] is None:
             continue
+        if facts["verify_all_hms"]:
+            run["verify_start"] = clock_after(run["start"], facts["verify_all_hms"])
+        runs.append(run)
+    runs.sort(key=lambda r: r["start"], reverse=True)
+    for i, run in enumerate(runs):
         if run["complete"]:
             run["status"] = "ok" if run["verified"] else "warning"
-        elif time.time() - run["log_mtime"] < 15 * 60:
+        elif (i == 0 and backup_active) or time.time() - run["log_mtime"] < 15 * 60:
             run["status"] = "running"
         else:
             run["status"] = "failed"
-        runs.append(run)
-    runs.sort(key=lambda r: r["start"], reverse=True)
 
     vdir = os.path.join(archive, "_tools", "verified")
     full = {}
@@ -403,7 +465,8 @@ def parse_backups(archive, nas_dest=None):
             if k.replace("_", "") == key.replace("_", ""):
                 d["last_full_verify"] = max(d["last_full_verify"] or 0, v)
         d["primary"] = bool(nas_dest) and d["dest"] == nas_dest
-    order = sorted(dests.values(), key=lambda d: (not d["primary"], -(d["last_run"]["start"] or 0)))
+        d["retired"] = d["dest"] in retired and not d["primary"]
+    order = sorted(dests.values(), key=lambda d: (d["retired"], not d["primary"], -(d["last_run"]["start"] or 0)))
     return {"runs": runs, "destinations": order}
 
 
@@ -446,7 +509,7 @@ def disk(path):
         return None
 
 
-def scan(archive, work=None, nas_dest=None):
+def scan(archive, work=None, nas_dest=None, backup_active=False, retired=()):
     t0 = time.time()
     tdir_root = os.path.join(archive, "Targets")
     sites = load_sites(archive)
@@ -480,9 +543,9 @@ def scan(archive, work=None, nas_dest=None):
         if s["site"] not in sites:
             sites[s["site"]] = {"tag": s["site"], "name": s["site"], "lat": None, "lon": None}
 
-    backups = parse_backups(archive, nas_dest)
-    primary = next((d for d in backups["destinations"] if d["primary"]), None) or \
-        (backups["destinations"][0] if backups["destinations"] else None)
+    backups = parse_backups(archive, nas_dest, backup_active, retired)
+    active = [d for d in backups["destinations"] if not d["retired"]]
+    primary = next((d for d in active if d["primary"]), None) or (active[0] if active else None)
     covered_until = primary["last_ok"]["start"] if primary and primary["last_ok"] else None
     for s in all_sessions:
         s["backed_up"] = covered_until is not None and s["newest_change"] <= covered_until

@@ -418,14 +418,15 @@ frame count changed are restacked, the other stored masters are reused.
 ### astro-dashboard
 
 ```
-astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open]
+astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open] [--read-only]
 ```
 
 Serves a dashboard at <http://127.0.0.1:8765/> showing what the archive holds.
 The folders are the only source of truth: every page load reads `Targets/`,
 `_tools/` and `incoming/` again (well under a second), so the dashboard is
-current as soon as `astro-ingest` or `astro-backup` finishes. It never writes
-to the archive.
+current as soon as `astro-ingest` or `astro-backup` finishes. The dashboard
+itself never writes to the archive; the commands it runs for you do, exactly as
+they would from a terminal.
 
 - **Overview**: total integration, hours per night stacked by site, hours by
   site, and a card per target with its newest processed image.
@@ -440,7 +441,32 @@ to the archive.
   with a swipe divider. Comparison links can be bookmarked.
 - **Backups & pipeline**: each backup destination's last good run, last full
   check and how many sessions it is missing; anything not yet backed up; the
-  `incoming/` folder; the stacking queue; free disk space.
+  `incoming/` folder; the stacking queue; free disk space. A destination you no
+  longer use (an old external drive) can be **retired**: it leaves the cards,
+  status and buttons but keeps its history, and can be brought back. The list
+  is kept in `~/.config/astro-tools/dashboard.json`; the primary (`ASTRO_NAS`)
+  cannot be retired.
+
+- **Jobs**: runs `astro-ingest`, `astro-backup`, `astro-stack` and
+  `astro-nightly` with a live log. Ingest always starts with a dry run whose
+  result page offers to copy the new files; stacking has a preview. The same
+  buttons appear where they apply (each backup destination, `incoming/`, the
+  stacking queue, each target).
+
+Running commands from the page:
+
+- One job at a time, and none while one of these commands is running from a
+  terminal. Each runs the repo's script exactly as its installed command would
+  (the config is sourced first), in its own process group, so closing the page
+  or restarting the dashboard does not stop it; a restarted dashboard picks the
+  job up again. **Stop** sends an interrupt (as Ctrl-C), then stops it harder.
+- Ingesting `incoming/` is refused while files there changed in the last two
+  minutes, since a copy may still be running; the page asks you to confirm.
+- Logs are kept in `~/.local/state/astro-tools/dashboard/jobs/` (last 200 jobs).
+- Starting or stopping a job needs a token that only the dashboard's own page
+  has, a JSON request, and the right `Host`/`Origin`, so another web page open
+  in your browser cannot start one. `--read-only` switches commands off; on a
+  non-local `--host` they are off unless `--allow-remote-actions`.
 
 A session counts as backed up when nothing in it changed after the start of
 the last complete backup to `ASTRO_NAS`. JPG/PNG/TIFF previews and auto-stretched

@@ -174,6 +174,7 @@ window.addEventListener("hashchange", () => {
   const r = route(), page = `${r.name}/${r.arg || ""}`;
   if (page === lastPage && S.data) { openSub(r); return; }     // only the overlay part changed
   render(); window.scrollTo(0, 0);
+  loadOptions();                                                 // jobs.js: what can run right now
 });
 const targetHash = (id) => `#/target/${encodeURIComponent(id)}`;
 const compareHash = (id, pids) => `${targetHash(id)}/compare/${pids.map(encodeURIComponent).join("|")}`;
@@ -188,6 +189,7 @@ function openSub(r) {
 function render() {
   const app = $("#app");
   S.charts = [];
+  for (const k of Object.keys(ACTION_HANDLERS)) delete ACTION_HANDLERS[k];   // jobs.js: handlers of the old page
   hideTip();
   if (!S.data) { app.innerHTML = S.error ? `<div class="error-banner">${esc(S.error)}</div>` : `<div class="empty">Reading the archive…</div>`; return; }
   const r = route();
@@ -195,6 +197,7 @@ function render() {
   $$("nav.main a").forEach((a) => { if (a.hasAttribute("aria-current")) a.setAttribute("aria-current", "page"); });
   let html = S.error ? `<div class="error-banner">${esc(S.error)}</div>` : "";
   if (r.name === "target") html += renderTarget(r.arg);
+  else if (r.name === "jobs") html += r.arg ? renderJob(r.arg) : renderJobs();
   else if (r.name === "sessions") html += renderSessions();
   else if (r.name === "backups") html += renderBackups();
   else html += renderOverview();
@@ -208,7 +211,7 @@ function render() {
 
 /* ---------- overview ---------- */
 function overallBackup() {
-  const d = S.data.backups.destinations;
+  const d = S.data.backups.destinations.filter((x) => !x.retired);
   const prim = d.find((x) => x.dest === S.data.backup_primary) || d[0];
   const waiting = allSessions().filter((s) => !s.backed_up).length;
   if (!prim) return { level: "critical", text: "No backups found", detail: "No logs in _tools/logs" };
@@ -483,7 +486,8 @@ function renderTarget(id) {
   return `
   <div class="crumbs"><a href="#/">Overview</a> / ${esc(t.label)}</div>
   <div class="page-head"><div><h1>${esc(t.label)} <span class="secondary" style="font-weight:450">${esc(t.common)}</span></h1>
-    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}</div></div></div>
+    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}</div></div>
+    <span style="flex:1"></span>${t.sessions.length && JOBS.enabled ? `<div class="form-row">${actionBtn("Preview stack", () => ACTIONS.stack(t.id, true))}${actionBtn("Stack this target", () => ACTIONS.stack(t.id, false))}</div>` : ""}</div>
   <div class="tiles">
     <div class="card tile hero"><div class="label">Integration time${S.site !== "all" ? ` · ${esc(siteName(S.site === "home" ? "" : S.site))}` : ""}</div>
       <div class="value">${fmtH(st.seconds)}<small>hours</small></div>
@@ -593,11 +597,39 @@ function renderSessions() {
 }
 
 /* ---------- backups & pipeline ---------- */
+function destButtons(dest) {
+  if (!JOBS.enabled) return "";
+  const o = JOBS.options && JOBS.options.destinations.find((x) => x.dest === dest);
+  const off = o && !o.available ? "Not connected" : "";
+  const primary = dest === S.data.backup_primary;
+  return `<div class="form-row" style="margin-top:12px">${actionBtn("Back up now", () => ACTIONS.backup(dest, false), { primary: true, disabled: off })}
+    ${actionBtn("Full check", () => ACTIONS.backup(dest, true), { disabled: off })}${off ? `<span class="muted">${status("neutral", "Drive not connected")}</span>` : ""}
+    ${primary ? "" : `<span style="flex:1"></span>${settingBtn("Retire…", () => retireDest(dest, true))}`}</div>`;
+}
+/* Settings changes are not jobs: they never touch the archive, only ~/.config/astro-tools/dashboard.json. */
+function settingBtn(label, onclick) {
+  const id = `act-${Math.random().toString(36).slice(2, 9)}`;
+  ACTION_HANDLERS[id] = onclick;
+  return `<button class="btn small" data-act="${id}" ${JOBS.enabled ? "" : 'disabled title="The dashboard is read-only"'}>${esc(label)}</button>`;
+}
+async function retireDest(dest, retire) {
+  const d = S.data.backups.destinations.find((x) => x.dest === dest);
+  if (retire && !(await dialog({ title: `Retire ${destName(dest)}?`, ok: "Retire",
+    html: `<p class="mono">${esc(dest)}</p>
+      <p>The dashboard stops tracking it: no card, no “sessions behind”, no backup buttons. Its ${d ? d.runs : ""} logged run${d && d.runs === 1 ? "" : "s"} stay in the history, and nothing on the drive or in the archive changes.</p>
+      <p class="muted">You can bring it back from the Retired list at any time. <span class="mono">astro-backup</span> from a terminal still works with it.</p>` }))) return;
+  try {
+    await apiPost("/api/settings/retired", { dest, retired: retire });
+    await loadOptions(true);
+    load(true);
+  } catch (e) { alertDialog("Could not change that", e.message); }
+}
 function renderBackups() {
   const b = S.data.backups;
   const waiting = allSessions().filter((s) => !s.backed_up);
   const waitingProducts = S.data.targets.flatMap((t) => t.products.filter((p) => !p.backed_up).map((p) => ({ ...p, t })));
-  const destCards = b.destinations.map((d) => {
+  const retired = b.destinations.filter((d) => d.retired);
+  const destCards = b.destinations.filter((d) => !d.retired).map((d) => {
     const ok = d.last_ok, last = d.last_run;
     const behind = allSessions().filter((s) => !ok || s.newest_change > ok.start);
     const behindH = behind.reduce((a, s) => a + s.seconds, 0);
@@ -613,7 +645,8 @@ function renderBackups() {
         <dt>Last full check</dt><dd>${d.last_full_verify ? `${fmtTs(d.last_full_verify)} ${fullAge > 30 ? status("warning", `${Math.round(fullAge)} days ago`) : `<span class="muted">(${Math.round(fullAge)} days ago)</span>`}` : status("warning", "never")}</dd>
         <dt>Missing here</dt><dd>${behind.length ? `${behind.length} sessions (${fmtH(behindH)} h) added since this backup` : "nothing"}</dd>
         <dt>Runs logged</dt><dd>${d.runs}</dd></dl>
-      ${fullAge > 30 && d.primary ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Run <span class="mono">astro-backup --full</span> to check every file on ${esc(destName(d.dest))}.</div>` : ""}
+      ${fullAge > 30 && d.primary ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Run a full check now and then to read back every file on ${esc(destName(d.dest))}.</div>` : ""}
+      ${destButtons(d.dest)}
     </div>`;
   }).join("");
   const inc = S.data.incoming;
@@ -622,6 +655,10 @@ function renderBackups() {
       <div class="meter ${d.used / d.total > 0.85 ? "warn" : ""}" style="margin-top:6px"><span style="width:${(d.used / d.total * 100).toFixed(1)}%"></span></div></div>`).join("");
   return `<div class="page-head"><div><h1>Backups &amp; pipeline</h1><div class="sub">From <span class="mono">_tools/logs</span>, <span class="mono">incoming/</span> and <span class="mono">_tools/stack-queue.tsv</span></div></div></div>
   <div class="tiles">${destCards || `<div class="card tile">${status("critical", "No backup logs found")}</div>`}</div>
+  ${retired.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Retired</h2><span class="muted" style="font-size:12.5px">not tracked; history kept</span></div>
+    <div class="card-body"><table><tbody>${retired.map((d) => `<tr><td><b>${esc(destName(d.dest))}</b></td><td class="mono muted">${esc(d.dest)}</td>
+      <td>last good backup ${d.last_ok ? `${fmtTs(d.last_ok.start)} <span class="muted">(${ago(d.last_ok.start)})</span>` : "never"}</td>
+      <td class="r">${settingBtn("Bring back", () => retireDest(d.dest, false))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
   <div class="split">
     <div class="card"><div class="card-head"><h2>Waiting for a backup</h2></div><div class="card-body">
       ${waiting.length || waitingProducts.length ? `<p class="muted" style="margin-top:0">Changed since the last good backup to ${esc(destName(S.data.backup_primary))}. Run <span class="mono">astro-backup</span>.</p>
@@ -635,11 +672,14 @@ function renderBackups() {
     <div class="card"><div class="card-head"><h2>Incoming</h2><span class="muted" style="font-size:12.5px">waiting for astro-ingest</span></div><div class="card-body">
       ${inc.length ? `<table><thead><tr><th>Folder</th><th class="r">Files</th><th class="r">Size</th><th>Last change</th></tr></thead><tbody>${inc.map((f) =>
         `<tr><td class="mono">${esc(f.name)}</td><td class="r">${fmtInt(f.files)}</td><td class="r">${fmtBytes(f.bytes)}</td><td>${ago(f.newest_change)}</td></tr>`).join("")}</tbody></table>
-        <p class="muted" style="font-size:12.5px">Run <span class="mono">astro-ingest ${esc(S.data.archive)}/incoming --dry-run</span> first; files already in the archive are skipped.</p>`
+        ${JOBS.options && JOBS.options.incoming.copying ? `<p>${status("warning", "Files changed in the last two minutes")} <span class="muted">a copy may still be running</span></p>` : ""}
+        <div class="form-row">${actionBtn("Check what's new", () => ACTIONS.ingestCheck("incoming"), { primary: true })}</div>
+        <p class="muted" style="font-size:12.5px">A dry run first; files already in the archive are skipped.</p>`
         : `<div class="muted">The incoming folder is empty.</div>`}
     </div></div>
     <div class="card"><div class="card-head"><h2>Stack queue</h2><span class="muted" style="font-size:12.5px">${S.data.stack_queue.length} nights queued for astro-stack</span></div><div class="card-body">
-      ${S.data.stack_queue.length ? `<table><tbody>${S.data.stack_queue.map((q) => `<tr><td><a href="#/target/${encodeURIComponent(q.target)}">${esc(q.target)}</a></td><td class="mono">${esc(q.session)}</td></tr>`).join("")}</tbody></table>` : `<div class="muted">Nothing queued.</div>`}
+      ${S.data.stack_queue.length ? `<div class="form-row">${actionBtn("Preview", () => ACTIONS.stack("", true))}${actionBtn("Stack queued nights", () => ACTIONS.stack("", false), { primary: true })}</div>
+        <table><tbody>${S.data.stack_queue.map((q) => `<tr><td><a href="#/target/${encodeURIComponent(q.target)}">${esc(q.target)}</a></td><td class="mono">${esc(q.session)}</td></tr>`).join("")}</tbody></table>` : `<div class="muted">Nothing queued.</div>`}
     </div></div>
   </div>
   <div class="card"><div class="card-head"><h2>Recent backup runs</h2></div><div class="card-body"><div class="table-wrap"><table>
@@ -766,6 +806,7 @@ document.addEventListener("keydown", (e) => {
 
 /* ---------- page bindings ---------- */
 function bindPage(r) {
+  bindJobPage(r);
   $$("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
     const el = document.getElementById(b.dataset.toggleTable); el.hidden = !el.hidden;
     b.textContent = el.hidden ? "Show table" : "Hide table";
@@ -833,3 +874,4 @@ setInterval(tickScanned, 15000);
 // Re-read the archive every 2 minutes while the tab is visible, so a finished ingest or backup shows up on its own.
 setInterval(() => { if (document.visibilityState === "visible" && !$(".overlay")) load(false, true); }, 120000);
 load(false);
+loadJobs().then(() => loadOptions());
