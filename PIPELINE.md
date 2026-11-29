@@ -7,7 +7,7 @@ are in the [README](README.md); this is the order to use them in.
 
 Every session goes through the same six steps, in order. Raw data never changes once it's archived; everything after step 2 can be redone at any time from `raw/`.
 
-1. **Ingest:** `astro-ingest` copies the night off the Seestar into the Astro drive and verifies every file.
+1. **Ingest:** `astro-ingest` copies data off of the Seestar into the WIP drive and verifies every file.
 2. **Back up:** `astro-backup` mirrors the archive to a second drive and the NAS. Clear the Seestar only after this.
 3. **Check frame quality** (optional, when trying new settings): `astro-frame-stats` measures every frame of one night and compares filter cut-offs.
 4. **Stack:** `astro-stack` stacks every night of a target into one 32-bit linear image. It reuses earlier batches, so only new nights are processed.
@@ -22,7 +22,7 @@ All commands run on the Linux workstation (Ubuntu) unless noted; on macOS the dr
 
 | What | Example path (Linux) | Notes |
 | --- | --- | --- |
-| Archive drive | `/srv/astro` | The one true copy, an internal drive. `raw/`, `final/`, `notes.md` are irreplaceable. Shared to the Mac over SMB ([setup](#sharing-the-archive-with-a-mac)) |
+| Archive drive | `/srv/wip/Astrophotography` | The one true copy, a folder on an internal drive (mounted at `/srv/wip`, which can hold other work too). `raw/`, `final/`, `notes.md` are irreplaceable. Shared to the Mac over SMB ([setup](#sharing-the-archive-with-a-mac)) |
 | Scratch | `/data/astro-work` | Intermediates from stacking; safe to delete after a run |
 | Backup drive | `/run/media/$USER/AstroBackup` | Second copy, an external drive; exFAT so a Mac can read it too |
 | NAS | `nas:/volume1/homes/youruser/Astrophotography` | Third copy, over SSH |
@@ -35,7 +35,7 @@ Inside the archive, each target has `raw/<night>/` (light frames), `seestar-stac
 
 - [ ] Clone and install: `git clone https://github.com/theresamclaird/astro-tools.git ~/Projects/theresamclaird/astro-tools && cd ~/Projects/theresamclaird/astro-tools && ./install.sh`
 - [ ] Make sure `~/.local/bin` is on the PATH in both `~/.bashrc` and `~/.zshrc`.
-- [ ] Edit `~/.config/astro-tools/config`: `ASTRO_ARCHIVE=/srv/astro`, `ASTRO_WORK=/data/astro-work`, `ASTRO_NAS=nas:/volume1/homes/youruser/Astrophotography`. Leave `ASTRO_SOURCE` commented out so the Seestar is found automatically.
+- [ ] Edit `~/.config/astro-tools/config`: `ASTRO_ARCHIVE=/srv/wip/Astrophotography`, `ASTRO_WORK=/data/astro-work`, `ASTRO_NAS=nas:/volume1/homes/youruser/Astrophotography`. Leave `ASTRO_SOURCE` commented out so the Seestar is found automatically.
 - [ ] Install Siril 1.4+ from Flatpak (`flatpak install flathub org.siril.Siril`), not apt. Ubuntu's package is a release candidate the scripts reject.
 - [ ] Let the Flatpak see the drives: `flatpak override --user --filesystem=/run/media/$USER --filesystem=/data org.siril.Siril`
 - [ ] Install the local Gaia catalogue: `siril_cat_healpix8_astro.dat` in `~/.var/app/org.siril.Siril/data/siril/`, set in Siril under Preferences → Astrometry. Plate-solving then takes minutes instead of hours and doesn't depend on the online server.
@@ -266,7 +266,7 @@ Separating the stars from the nebula or galaxy lets you push its contrast and co
 2. **Split the stars** on the workstation:
 
     ```bash
-    astro-sxt /srv/astro/Targets/NGC7000*/processing/ngc7000-stretched.tif
+    astro-sxt /srv/wip/Astrophotography/Targets/NGC7000*/processing/ngc7000-stretched.tif
     ```
 
     It writes `ngc7000-stretched_starless.tif` and `ngc7000-stretched_stars.tif` beside the TIFF, 16-bit, using the GPU. (`astro-process` does this automatically for its own TIFF.) In Photoshop, open the starless TIFF, then drag the stars TIFF onto it as a layer, holding Shift so it lands aligned. Name them `sxt` and `stars`, and convert `sxt` to a **Smart Object** so the filters below stay editable. Without `rc-astro`, use the Photoshop plugin instead: Filter → RC Astro → StarXTerminator with **Generate star image** and **Unscreen stars** on.
@@ -335,7 +335,7 @@ Add to `/etc/samba/smb.conf`, the first three lines directly under `[global]` (m
    fruit:model = MacSamba
 
 [astro]
-   path = /srv/astro
+   path = /srv/wip/Astrophotography
    valid users = youruser
    force user = youruser
    read only = no
