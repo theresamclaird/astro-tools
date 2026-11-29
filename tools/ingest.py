@@ -413,11 +413,7 @@ def refresh_notes(archive, target):
             if fits:
                 n = len(fits)
                 b = sum(os.path.getsize(os.path.join(p, f)) for f in fits)
-                exp = 10.0
-                m = LIGHT.match(fits[0])
-                if m:
-                    exp = float(m.group("exp").rstrip("s"))
-                hours = n * exp / 3600
+                hours = sum(exposure_s(f) for f in fits) / 3600   # sessions can mix exposures
                 rows.append("| `%s` | %d | %.1f h | %.1f GiB |" % (sess, n, hours, b / GiB))
                 tot_n += n
                 tot_b += b
