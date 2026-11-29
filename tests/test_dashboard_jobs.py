@@ -230,12 +230,18 @@ class ServerGuardTest(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp()
         arc = os.path.join(cls.tmp, "Astro")
         os.makedirs(os.path.join(arc, "Targets", "M31", "raw"))
+        for name, dest in (("backup-1.log", "nas:/x"), ("backup-2.log", "/media/usb")):
+            write(os.path.join(arc, "_tools", "logs", name),
+                  "=== Sun Nov 29 09:56:43 AM PST 2026 backup %s -> %s (verifying new files only)\n"
+                  "Verified: all 1 file(s) copied in this run match the archive.\n"
+                  "=== Sun Nov 29 09:57:43 AM PST 2026 BACKUP COMPLETE\n" % (arc, dest), 0o644)
         cls.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.port = cls.httpd.server_address[1]
-        old = server.STATE_DIR
+        saved = server.STATE_DIR, server.SETTINGS        # never touch the real ~/.local/state or ~/.config
         server.STATE_DIR = os.path.join(cls.tmp, "state")
-        server.Handler.state = server.make_state(arc, None, None, "127.0.0.1", cls.port, True)
-        server.STATE_DIR = old
+        server.SETTINGS = cls.settings = os.path.join(cls.tmp, "config", "dashboard.json")
+        server.Handler.state = server.make_state(arc, None, "nas:/x", "127.0.0.1", cls.port, True)
+        server.STATE_DIR, server.SETTINGS = saved
         cls.token = server.Handler.state.token
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
 
@@ -272,6 +278,25 @@ class ServerGuardTest(unittest.TestCase):
         st, resp = self.req("POST", "/api/jobs", body, dict(ok, Origin="http://127.0.0.1:%d" % self.port))
         self.assertEqual(st, 400)                                   # passed the guards, failed validation
         self.assertIn(b"Unknown target", resp)
+
+    def test_retire_destination(self):
+        ok = {"Content-Type": "application/json", "X-Astro-Token": self.token}
+        post = lambda body, h=ok: self.req("POST", "/api/settings/retired", json.dumps(body), h)
+        dests = lambda: {d["dest"]: d for d in json.loads(self.req("GET", "/api/archive?refresh=1")[1])["backups"]["destinations"]}
+        self.assertEqual(post({"dest": "/media/usb", "retired": True}, {"Content-Type": "application/json"})[0], 403)
+        self.assertEqual(post({"dest": "nas:/x", "retired": True})[0], 400)          # the primary stays
+        self.assertEqual(post({"dest": "/nowhere", "retired": True})[0], 400)
+        self.assertEqual(post({"dest": "/media/usb", "retired": True})[0], 200)
+        with open(self.settings) as fh:
+            self.assertEqual(json.load(fh)["retired_destinations"], ["/media/usb"])
+        self.assertTrue(dests()["/media/usb"]["retired"])
+        opts = json.loads(self.req("GET", "/api/jobs/options")[1])
+        self.assertNotIn("/media/usb", [d["dest"] for d in opts["destinations"]])
+        st, body = self.req("POST", "/api/jobs", json.dumps({"kind": "backup", "params": {"dest": "/media/usb"}}), ok)
+        self.assertEqual(st, 400)
+        self.assertIn(b"retired", body)
+        self.assertEqual(post({"dest": "/media/usb", "retired": False})[0], 200)   # bring it back
+        self.assertFalse(dests()["/media/usb"]["retired"])
 
     def test_read_only(self):
         self.server.Handler.state.actions = False

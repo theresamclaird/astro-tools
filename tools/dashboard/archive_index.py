@@ -387,7 +387,7 @@ def verify_rate(runs, dest, samples=5):
     return rates[len(rates) // 2], len(rates)
 
 
-def parse_backups(archive, nas_dest=None, backup_active=False):
+def parse_backups(archive, nas_dest=None, backup_active=False, retired=()):
     """Backup runs from _tools/logs/backup-*.log, newest first.
 
     backup_active: a backup process is running now, so the newest unfinished run is in progress
@@ -465,7 +465,8 @@ def parse_backups(archive, nas_dest=None, backup_active=False):
             if k.replace("_", "") == key.replace("_", ""):
                 d["last_full_verify"] = max(d["last_full_verify"] or 0, v)
         d["primary"] = bool(nas_dest) and d["dest"] == nas_dest
-    order = sorted(dests.values(), key=lambda d: (not d["primary"], -(d["last_run"]["start"] or 0)))
+        d["retired"] = d["dest"] in retired and not d["primary"]
+    order = sorted(dests.values(), key=lambda d: (d["retired"], not d["primary"], -(d["last_run"]["start"] or 0)))
     return {"runs": runs, "destinations": order}
 
 
@@ -508,7 +509,7 @@ def disk(path):
         return None
 
 
-def scan(archive, work=None, nas_dest=None, backup_active=False):
+def scan(archive, work=None, nas_dest=None, backup_active=False, retired=()):
     t0 = time.time()
     tdir_root = os.path.join(archive, "Targets")
     sites = load_sites(archive)
@@ -542,9 +543,9 @@ def scan(archive, work=None, nas_dest=None, backup_active=False):
         if s["site"] not in sites:
             sites[s["site"]] = {"tag": s["site"], "name": s["site"], "lat": None, "lon": None}
 
-    backups = parse_backups(archive, nas_dest, backup_active)
-    primary = next((d for d in backups["destinations"] if d["primary"]), None) or \
-        (backups["destinations"][0] if backups["destinations"] else None)
+    backups = parse_backups(archive, nas_dest, backup_active, retired)
+    active = [d for d in backups["destinations"] if not d["retired"]]
+    primary = next((d for d in active if d["primary"]), None) or (active[0] if active else None)
     covered_until = primary["last_ok"]["start"] if primary and primary["last_ok"] else None
     for s in all_sessions:
         s["backed_up"] = covered_until is not None and s["newest_change"] <= covered_until

@@ -211,7 +211,7 @@ function render() {
 
 /* ---------- overview ---------- */
 function overallBackup() {
-  const d = S.data.backups.destinations;
+  const d = S.data.backups.destinations.filter((x) => !x.retired);
   const prim = d.find((x) => x.dest === S.data.backup_primary) || d[0];
   const waiting = allSessions().filter((s) => !s.backed_up).length;
   if (!prim) return { level: "critical", text: "No backups found", detail: "No logs in _tools/logs" };
@@ -601,14 +601,35 @@ function destButtons(dest) {
   if (!JOBS.enabled) return "";
   const o = JOBS.options && JOBS.options.destinations.find((x) => x.dest === dest);
   const off = o && !o.available ? "Not connected" : "";
+  const primary = dest === S.data.backup_primary;
   return `<div class="form-row" style="margin-top:12px">${actionBtn("Back up now", () => ACTIONS.backup(dest, false), { primary: true, disabled: off })}
-    ${actionBtn("Full check", () => ACTIONS.backup(dest, true), { disabled: off })}${off ? `<span class="muted">${status("neutral", "Drive not connected")}</span>` : ""}</div>`;
+    ${actionBtn("Full check", () => ACTIONS.backup(dest, true), { disabled: off })}${off ? `<span class="muted">${status("neutral", "Drive not connected")}</span>` : ""}
+    ${primary ? "" : `<span style="flex:1"></span>${settingBtn("Retire…", () => retireDest(dest, true))}`}</div>`;
+}
+/* Settings changes are not jobs: they never touch the archive, only ~/.config/astro-tools/dashboard.json. */
+function settingBtn(label, onclick) {
+  const id = `act-${Math.random().toString(36).slice(2, 9)}`;
+  ACTION_HANDLERS[id] = onclick;
+  return `<button class="btn small" data-act="${id}" ${JOBS.enabled ? "" : 'disabled title="The dashboard is read-only"'}>${esc(label)}</button>`;
+}
+async function retireDest(dest, retire) {
+  const d = S.data.backups.destinations.find((x) => x.dest === dest);
+  if (retire && !(await dialog({ title: `Retire ${destName(dest)}?`, ok: "Retire",
+    html: `<p class="mono">${esc(dest)}</p>
+      <p>The dashboard stops tracking it: no card, no “sessions behind”, no backup buttons. Its ${d ? d.runs : ""} logged run${d && d.runs === 1 ? "" : "s"} stay in the history, and nothing on the drive or in the archive changes.</p>
+      <p class="muted">You can bring it back from the Retired list at any time. <span class="mono">astro-backup</span> from a terminal still works with it.</p>` }))) return;
+  try {
+    await apiPost("/api/settings/retired", { dest, retired: retire });
+    await loadOptions(true);
+    load(true);
+  } catch (e) { alertDialog("Could not change that", e.message); }
 }
 function renderBackups() {
   const b = S.data.backups;
   const waiting = allSessions().filter((s) => !s.backed_up);
   const waitingProducts = S.data.targets.flatMap((t) => t.products.filter((p) => !p.backed_up).map((p) => ({ ...p, t })));
-  const destCards = b.destinations.map((d) => {
+  const retired = b.destinations.filter((d) => d.retired);
+  const destCards = b.destinations.filter((d) => !d.retired).map((d) => {
     const ok = d.last_ok, last = d.last_run;
     const behind = allSessions().filter((s) => !ok || s.newest_change > ok.start);
     const behindH = behind.reduce((a, s) => a + s.seconds, 0);
@@ -634,6 +655,10 @@ function renderBackups() {
       <div class="meter ${d.used / d.total > 0.85 ? "warn" : ""}" style="margin-top:6px"><span style="width:${(d.used / d.total * 100).toFixed(1)}%"></span></div></div>`).join("");
   return `<div class="page-head"><div><h1>Backups &amp; pipeline</h1><div class="sub">From <span class="mono">_tools/logs</span>, <span class="mono">incoming/</span> and <span class="mono">_tools/stack-queue.tsv</span></div></div></div>
   <div class="tiles">${destCards || `<div class="card tile">${status("critical", "No backup logs found")}</div>`}</div>
+  ${retired.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Retired</h2><span class="muted" style="font-size:12.5px">not tracked; history kept</span></div>
+    <div class="card-body"><table><tbody>${retired.map((d) => `<tr><td><b>${esc(destName(d.dest))}</b></td><td class="mono muted">${esc(d.dest)}</td>
+      <td>last good backup ${d.last_ok ? `${fmtTs(d.last_ok.start)} <span class="muted">(${ago(d.last_ok.start)})</span>` : "never"}</td>
+      <td class="r">${settingBtn("Bring back", () => retireDest(d.dest, false))}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
   <div class="split">
     <div class="card"><div class="card-head"><h2>Waiting for a backup</h2></div><div class="card-body">
       ${waiting.length || waitingProducts.length ? `<p class="muted" style="margin-top:0">Changed since the last good backup to ${esc(destName(S.data.backup_primary))}. Run <span class="mono">astro-backup</span>.</p>

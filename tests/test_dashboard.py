@@ -180,6 +180,17 @@ class ScanTest(unittest.TestCase):
         self.assertAlmostEqual(rate * 60, 25, places=3)            # the median, not the outlier
         self.assertEqual(archive_index.verify_rate(runs, "/elsewhere"), (None, 0))
 
+    def test_retired_destination_is_never_primary(self):
+        self.backup_log("backup-1.log", time.time() - 86400 * 30, dest="/media/usb")
+        self.backup_log("backup-2.log", time.time() - 86400 * 40)
+        d = archive_index.scan(self.arc, None, None, retired=("/media/usb",))
+        dests = {x["dest"]: x for x in d["backups"]["destinations"]}
+        self.assertTrue(dests["/media/usb"]["retired"])
+        self.assertEqual(d["backup_primary"], "atlas:/x")       # newest active one, not the retired one
+        self.assertEqual(d["backups"]["destinations"][-1]["dest"], "/media/usb")
+        d = archive_index.scan(self.arc, None, "atlas:/x", retired=("atlas:/x",))
+        self.assertFalse({x["dest"]: x for x in d["backups"]["destinations"]}["atlas:/x"]["retired"])  # never the primary
+
     def test_clock_after_midnight(self):
         start = datetime.datetime(2026, 11, 29, 23, 50, 0).timestamp()
         self.assertEqual(archive_index.clock_after(start, "23:55:00") - start, 300)

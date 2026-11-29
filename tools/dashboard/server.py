@@ -48,6 +48,7 @@ CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
                          "astro-tools", "dashboard", "jobs")
 CONFIG = os.path.expanduser("~/.config/astro-tools/config")
+SETTINGS = os.path.expanduser("~/.config/astro-tools/dashboard.json")   # the dashboard's own settings
 SCAN_TTL = 10.0          # seconds a scan is reused before the folders are read again
 RENDER_SLOTS = threading.BoundedSemaphore(2)   # large TIFF/FITS reads: keep the disk from thrashing
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -63,12 +64,44 @@ class State:
         self.actions = False
         self.token = secrets.token_urlsafe(32)
         self.hosts = set()
+        self.settings_path = SETTINGS
+        self.settings = {}
+
+    def load_settings(self):
+        try:
+            with open(self.settings_path, encoding="utf-8") as fh:
+                self.settings = json.load(fh)
+        except (OSError, ValueError):
+            self.settings = {}
+
+    def save_settings(self):
+        os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
+        tmp = self.settings_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.settings, fh, indent=2)
+        os.replace(tmp, self.settings_path)
+
+    def set_retired(self, dest, retired):
+        """Retire (or bring back) a backup destination. The primary (ASTRO_NAS) cannot be retired."""
+        if retired and dest == self.nas:
+            raise jobs.JobError("%s is the primary backup (ASTRO_NAS) and cannot be retired." % dest)
+        known = {d["dest"] for d in self.current()["backups"]["destinations"]}
+        if dest not in known:
+            raise jobs.JobError("Unknown backup destination.")
+        with self.lock:
+            cur = [d for d in self.settings.get("retired_destinations", []) if d != dest]
+            if retired:
+                cur.append(dest)
+            self.settings["retired_destinations"] = cur
+            self.save_settings()
+            self.at = 0.0
 
     def snapshot(self, force=False):
         with self.lock:
             if force or self.body is None or time.time() - self.at > SCAN_TTL:
                 active = self.jobs.backup_active() if self.jobs else False
-                self.data = archive_index.scan(self.archive, self.work, self.nas, active)
+                self.data = archive_index.scan(self.archive, self.work, self.nas, active,
+                                               tuple(self.settings.get("retired_destinations", [])))
                 self.body = json.dumps(self.data, separators=(",", ":")).encode()
                 self.at = time.time()
             return self.body
@@ -201,6 +234,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/jobs/([\w-]+)/cancel$", path)
             if m:
                 return self.send_json(200, self.state.jobs.cancel(m.group(1)))
+            if path == "/api/settings/retired":
+                self.state.set_retired(str(body.get("dest", "")), bool(body.get("retired")))
+                return self.send_json(200, {"retired_destinations": self.state.settings["retired_destinations"]})
             return self.send(404, b"not found")
         except jobs.JobError as ex:
             self.send_json(ex.status, {"error": str(ex)})
@@ -285,6 +321,7 @@ def make_state(archive, work, nas, host, port, actions):
     names = set(LOOPBACK) | {host}
     st.hosts = {("[%s]:%d" if ":" in h else "%s:%d") % (h, port) for h in names}
     st.jobs = jobs.JobManager(REPO, archive, CONFIG, STATE_DIR, nas=nas, on_finish=st.invalidate)
+    st.load_settings()
     return st
 
 

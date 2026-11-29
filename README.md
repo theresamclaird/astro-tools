@@ -441,7 +441,11 @@ they would from a terminal.
   with a swipe divider. Comparison links can be bookmarked.
 - **Backups & pipeline**: each backup destination's last good run, last full
   check and how many sessions it is missing; anything not yet backed up; the
-  `incoming/` folder; the stacking queue; free disk space.
+  `incoming/` folder; the stacking queue; free disk space. A destination you no
+  longer use (an old external drive) can be **retired**: it leaves the cards,
+  status and buttons but keeps its history, and can be brought back. The list
+  is kept in `~/.config/astro-tools/dashboard.json`; the primary (`ASTRO_NAS`)
+  cannot be retired.
 
 - **Jobs**: runs `astro-ingest`, `astro-backup`, `astro-stack` and
   `astro-nightly` with a live log. Ingest always starts with a dry run whose

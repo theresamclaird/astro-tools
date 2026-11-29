@@ -267,8 +267,9 @@ class JobManager:
         inc = os.path.join(self.archive, "incoming")
         inc_newest, inc_files = newest_change(inc) if os.path.isdir(inc) else (0.0, 0)
         dests = []
+        retired = {d["dest"] for d in data["backups"]["destinations"] if d.get("retired")}
         known = ([self.nas] if self.nas else []) + [d["dest"] for d in data["backups"]["destinations"]]
-        for d in dict.fromkeys(known):
+        for d in dict.fromkeys(x for x in known if x not in retired):
             local = not re.match(r"^[^/]+:", d)
             dests.append({"dest": d, "primary": d == self.nas, "local": local,
                           "available": (os.path.isdir(d) if local else True)})
@@ -313,6 +314,8 @@ class JobManager:
         elif kind == "backup":
             dest = p.get("dest") or self.nas
             known = {d["dest"]: d for d in self.options(data)["destinations"]}
+            if any(d["dest"] == dest and d.get("retired") for d in data["backups"]["destinations"]):
+                raise JobError("%s is retired. Bring it back on the Backups page to use it again." % dest)
             if dest not in known:
                 raise JobError("Unknown backup destination.")
             if not known[dest]["available"]:
