@@ -125,6 +125,15 @@ class FetchTest(unittest.TestCase):
         code, out = self.run_fetch("--dry-run")
         self.assertIn("Would copy 7 new file(s)", out)
 
+    def test_empty_source(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = fetch.main([empty, "--archive", self.arc])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("Nothing new", out.getvalue())
+
     def test_missing_source(self):
         out = io.StringIO()
         with redirect_stdout(out):

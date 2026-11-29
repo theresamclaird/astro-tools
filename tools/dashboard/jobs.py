@@ -7,11 +7,13 @@ keeps running if the dashboard stops; on the next start it is picked up again.
 
 Only these jobs exist, and every parameter is checked before anything runs:
   fetch    astro-fetch [--dry-run]                (sources from ASTRO_FETCH)
+  clean    astro-clean [SEESTAR] --dry-run | --yes (default: incoming/ and ASTRO_FETCH)
   ingest   astro-ingest [SOURCE] --dry-run | --yes
   backup   astro-backup [--full] [DESTINATION]
   stack    astro-stack TARGET | --changed  [--dry-run]
   nightly  astro-nightly [SOURCE] --dry-run | --yes  [--no-backup]
 """
+import collections
 import datetime
 import glob
 import json
@@ -29,6 +31,7 @@ TOOLS = {   # kind -> (interpreter, script relative to the repo, name shown to t
     "backup": ("bash", "tools/backup-to-nas.sh", "astro-backup"),
     "stack": ("bash", "tools/stack/astro-stack.sh", "astro-stack"),
     "nightly": ("bash", "tools/nightly.sh", "astro-nightly"),
+    "clean": ("py", "tools/clean.py", "astro-clean"),
 }
 RECENT_CHANGE_S = 120      # incoming/ files changed this recently: a copy may still be running
 KEEP_JOBS = 200
@@ -108,6 +111,19 @@ def summarize(kind, mode, text):
         s["nothing_new"] = "Nothing new at" in text and "Would copy" not in text and not s.get("copied")
         s["failed_files"] = "FAILED (" in text
         s["unreachable"] = "Could not read" in text
+    if kind == "clean":
+        m = re.findall(r"Would delete (\d+) file\(s\), ([\d.]+) GB", text)
+        if m:
+            s["would_delete"], s["would_gb"] = sum(int(a) for a, _ in m), round(sum(float(b) for _, b in m), 1)
+        m = re.findall(r"Deleted (\d+) file\(s\), ([\d.]+) GB", text)
+        if m:
+            s["deleted"], s["deleted_gb"] = sum(int(a) for a, _ in m), round(sum(float(b) for _, b in m), 1)
+        kept = collections.Counter()
+        for n, why in re.findall(r"^Keeping (\d+): (.+)$", text, re.M):
+            kept[why] += int(n)
+        s["kept"] = dict(kept)
+        s["app_open"] = "the Seestar app is open" in text
+        s["no_backup"] = "nothing can be deleted" in text
     if kind in ("ingest", "nightly"):
         m = re.search(r"New files to add: (\d+) \(([\d.]+) GiB\)\s+already in archive: (\d+)", text)
         if m:
@@ -304,7 +320,15 @@ class JobManager:
         interp, script, name = TOOLS[kind]
         args, label = [], name
         dry = bool(p.get("dry_run"))
-        if kind == "fetch":
+        if kind == "clean":
+            if p.get("source") == "seestar":
+                mounts = seestar_mounts()
+                if not mounts:
+                    raise JobError("No Seestar is connected (no MyWorks folder found).")
+                args.append(mounts[0])
+                label += " " + mounts[0]
+            args.append("--dry-run" if dry else "--yes")
+        elif kind == "fetch":
             if not self.fetch_sources:
                 raise JobError("No fetch sources: set ASTRO_FETCH in ~/.config/astro-tools/config.")
             if dry:
