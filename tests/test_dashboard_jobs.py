@@ -158,6 +158,21 @@ class JobsTest(unittest.TestCase):
             with self.assertRaises(jobs.JobError):
                 self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())
 
+    def test_stack_one_scope_filter_of_a_mixed_target(self):
+        raw = os.path.join(self.arc, "Targets", "M31_Andromeda-Galaxy", "raw")
+        for night in ("2026-10-11_S50_mosaic_IRCUT", "2026-11-24_S30-TX_LP"):
+            os.makedirs(os.path.join(raw, night), exist_ok=True)
+        d = self.data()
+        j = self.mgr.start("stack", {"target": "M31_Andromeda-Galaxy", "group": "S30-TX_LP", "dry_run": True}, d)
+        self.assertEqual(j["argv"][2:6], ["M31_Andromeda-Galaxy", "--nights", "????-??-??_S30-TX_*LP", "--name"])
+        self.assertTrue(j["argv"][6].endswith("_siril-all_S30-TX_LP"))
+        self.assertIn("(S30-TX_LP)", j["label"])
+        self.mgr.cancel(j["id"])
+        self.wait_done(j["id"])
+        self.assertEqual(jobs.scope_filter("2026-10-11_S50_mosaic_IRCUT"), "S50_IRCUT")
+        with self.assertRaises(jobs.JobError):
+            self.mgr.start("stack", {"target": "M31_Andromeda-Galaxy", "group": "S50_LP"}, d)
+
     def test_validation(self):
         d = self.data()
         bad = [("rm", {}), ("stack", {"target": "../etc"}), ("ingest", {"source": "/etc"}),

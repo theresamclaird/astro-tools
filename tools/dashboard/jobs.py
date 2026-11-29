@@ -37,6 +37,11 @@ RECENT_CHANGE_S = 120      # incoming/ files changed this recently: a copy may s
 KEEP_JOBS = 200
 
 
+def scope_filter(session_id):
+    """'2026-11-24_S30-TX_mosaic_LP' -> 'S30-TX_LP': the group astro-stack stacks together."""
+    return re.sub(r"_mosaic", "", re.sub(r"^\d{4}-\d{2}-\d{2}_", "", session_id))
+
+
 class JobError(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -374,10 +379,20 @@ class JobManager:
                 label += " --changed"
             else:
                 t = p.get("target")
-                if t not in {x["id"] for x in data["targets"]}:
+                target = next((x for x in data["targets"] if x["id"] == t), None)
+                if not target:
                     raise JobError("Unknown target.")
                 args.append(t)
                 label += " " + t
+                group = p.get("group")
+                if group:
+                    # One scope/filter of a target that has several, as astro-stack --changed does it.
+                    if group not in {scope_filter(s["id"]) for s in target["sessions"]}:
+                        raise JobError("%s has no %s nights." % (t, group))
+                    scope, _, filt = group.partition("_")
+                    nights = "????-??-??_%s_*%s" % (scope, filt) if filt else "????-??-??_%s" % scope
+                    args += ["--nights", nights, "--name", "%s_siril-all_%s" % (time.strftime("%Y-%m-%d"), group)]
+                    label += " (%s)" % group
             if dry:
                 args.append("--dry-run")
         else:

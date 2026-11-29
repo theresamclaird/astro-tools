@@ -487,7 +487,7 @@ function renderTarget(id) {
   <div class="crumbs"><a href="#/">Overview</a> / ${esc(t.label)}</div>
   <div class="page-head"><div><h1>${esc(t.label)} <span class="secondary" style="font-weight:450">${esc(t.common)}</span></h1>
     <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}</div></div>
-    <span style="flex:1"></span>${t.sessions.length && JOBS.enabled ? `<div class="form-row">${actionBtn("Preview stack", () => ACTIONS.stack(t.id, true))}${actionBtn("Stack this target", () => ACTIONS.stack(t.id, false))}</div>` : ""}</div>
+    <span style="flex:1"></span>${t.sessions.length && JOBS.enabled ? stackControls(t) : ""}</div>
   <div class="tiles">
     <div class="card tile hero"><div class="label">Integration time${S.site !== "all" ? ` · ${esc(siteName(S.site === "home" ? "" : S.site))}` : ""}</div>
       <div class="value">${fmtH(st.seconds)}<small>hours</small></div>
@@ -518,6 +518,21 @@ function renderTarget(id) {
       <div id="compare-bar"></div></div></div>
   <div class="card"><div class="card-head"><h2>Sessions</h2><span class="muted" style="font-size:12.5px">one row per night and setup in raw/</span></div>
     <div class="card-body">${sessionsTableHTML(sess, "tsess", false)}</div></div>`;
+}
+
+/* astro-stack stacks one scope/filter at a time; a target with several gets a choice. */
+const scopeFilter = (id) => id.replace(/^\d{4}-\d{2}-\d{2}_/, "").replace("_mosaic", "");
+function stackControls(t) {
+  const groups = {};
+  for (const s of t.sessions) if (s.frames) groups[scopeFilter(s.id)] = (groups[scopeFilter(s.id)] || 0) + s.seconds;
+  // Groups with nights waiting in the stacking queue first: those are the ones with something new to stack.
+  const queued = new Set(S.data.stack_queue.filter((q) => q.target === t.id).map((q) => scopeFilter(q.session)));
+  const keys = Object.keys(groups).sort((a, b) => (queued.has(b) - queued.has(a)) || groups[b] - groups[a]);
+  if (keys.length <= 1) return `<div class="form-row">${actionBtn("Preview stack", () => ACTIONS.stack(t.id, true))}${actionBtn("Stack this target", () => ACTIONS.stack(t.id, false))}</div>`;
+  const pick = () => $("#stk-grp").value;
+  return `<div class="form-row"><select id="stk-grp" aria-label="Scope and filter to stack">${keys.map((k) =>
+      `<option value="${esc(k)}">${esc(k.replace("_", " "))} (${fmtH(groups[k])} h${queued.has(k) ? ", queued" : ""})</option>`).join("")}</select>
+    ${actionBtn("Preview stack", () => ACTIONS.stack(t.id, true, pick()))}${actionBtn("Stack", () => ACTIONS.stack(t.id, false, pick()))}</div>`;
 }
 
 function visibleProducts(t) {

@@ -172,9 +172,9 @@ const ACTIONS = {
   backup: (dest, full) => startJob("backup", { dest, full }, {
     title: full ? `Full check of ${destName(dest)}?` : `Back up to ${destName(dest)}?`, ok: full ? "Back up and check everything" : "Back up",
     html: `<p class="mono">${esc(dest)}</p><p>Copies what is new or changed, never deleting anything there, then verifies ${full ? "<b>every file</b> against the manifest. A full check reads the whole backup and can take hours." : "the files it copied."}</p>` }),
-  stack: (target, dry) => startJob("stack", target ? { target, dry_run: dry } : { changed: true, dry_run: dry }, dry ? null : {
-    title: target ? `Stack ${target}?` : "Stack all queued nights?", ok: "Start stacking",
-    html: `<p>Runs Siril on ${target ? `every night of <b>${esc(target)}</b>` : "every target with queued nights"}: plate-solve, register, stack. This can take hours and uses up to hundreds of GB of scratch space in <span class="mono">${esc(S.data.work || "ASTRO_WORK")}</span>.</p>
+  stack: (target, dry, group) => startJob("stack", target ? { target, dry_run: dry, ...(group ? { group } : {}) } : { changed: true, dry_run: dry }, dry ? null : {
+    title: target ? `Stack ${target}${group ? ` (${group.replace("_", " ")})` : ""}?` : "Stack all queued nights?", ok: "Start stacking",
+    html: `<p>Runs Siril on ${target ? `every ${group ? `<b>${esc(group.replace("_", " "))}</b> ` : ""}night of <b>${esc(target)}</b>` : "every target with queued nights"}: plate-solve, register, stack. This can take hours and uses up to hundreds of GB of scratch space in <span class="mono">${esc(S.data.work || "ASTRO_WORK")}</span>.</p>
       <p class="muted">Results go to each target's <span class="mono">processing/</span> folder. Use “Preview” first to see what would be stacked.</p>` }),
   nightly: (source, dry, noBackup) => startJob("nightly", { source, dry_run: dry, no_backup: noBackup }, dry ? null : {
     title: "Run the nightly routine?", ok: "Run",
@@ -344,7 +344,8 @@ function jobOutcomeHTML(j) {
     rows.push(`<p>${ok ? status("good", s.verified) : status("critical", s.verified)}</p>
       ${ok ? `<div class="form-row">${actionBtn("Check what can be cleaned up", () => ACTIONS.cleanCheck("default"))}</div>` : ""}`);
   } else if (j.kind === "stack" && j.dry_run && ok) {
-    rows.push(`<div class="form-row">${actionBtn(j.params.target ? `Stack ${j.params.target}` : "Stack all queued nights", () => ACTIONS.stack(j.params.target || "", false), { primary: true })}</div>`);
+    const g = j.params.group;
+    rows.push(`<div class="form-row">${actionBtn(j.params.target ? `Stack ${j.params.target}${g ? ` (${g.replace("_", " ")})` : ""}` : "Stack all queued nights", () => ACTIONS.stack(j.params.target || "", false, g), { primary: true })}</div>`);
   } else if (j.kind === "nightly" && j.dry_run && ok) {
     rows.push(`<div class="form-row">${actionBtn("Run the nightly routine", () => ACTIONS.nightly(src, false, !!j.params.no_backup), { primary: true })}</div>`);
   }
