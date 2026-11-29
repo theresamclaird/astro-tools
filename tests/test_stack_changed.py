@@ -106,6 +106,33 @@ class StackChangedTest(unittest.TestCase):
         self.assertIn("2026-10-11_S50_mosaic_IRCUT", readme)   # the earlier night is in the full stack
         self.assertNotIn("S30", readme)
 
+    def test_sites_are_stacked_separately(self):
+        # A Texas night of the same target, scope and filter as a home night is its own group,
+        # and the home glob (..._S50_*IRCUT) does not pick it up.
+        night(self.arc, "M31_Andromeda-Galaxy", "2026-10-19_S50-TX_IRCUT", 65)
+        with open(self.queue, "a") as fh:
+            fh.write("M31_Andromeda-Galaxy\t2026-10-19_S50-TX_IRCUT\n")
+        rc, out = self.run_cmd(["bash", STACK, "--changed"])
+        self.assertEqual(rc, 0, out)
+        res = self.results()
+        home = [r for r in res if r.endswith("_siril-all_S50_IRCUT")]
+        tx = [r for r in res if r.endswith("_siril-all_S50-TX_IRCUT")]
+        self.assertEqual((len(home), len(tx)), (1, 1), res)
+        proc = os.path.join(self.arc, "Targets/M31_Andromeda-Galaxy/processing")
+        self.assertNotIn("S50-TX", read(os.path.join(proc, home[0], "README.txt")))
+        tx_readme = read(os.path.join(proc, tx[0], "README.txt"))
+        self.assertIn("2026-10-19_S50-TX_IRCUT", tx_readme)
+        self.assertNotIn("2026-10-11_S50_mosaic_IRCUT", tx_readme)
+
+    def test_integration_time_uses_exposure(self):
+        d = os.path.join(self.arc, "Targets", "IC443", "raw", "2026-11-22_S30-TX_LP")
+        os.makedirs(d)
+        for i in range(120):   # 120 x 30 s = 1.0 h
+            open(os.path.join(d, "Light_IC 443_30.0s_LP_20261123-02%04d.fit" % i), "w").close()
+        rc, out = self.run_cmd(["bash", STACK, "IC443", "--dry-run"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("120 frames (1.0 h)", out)
+
     def test_failed_group_stays_queued(self):
         rc, out = self.run_cmd(["bash", STACK, "--changed"], SIRIL_FAIL_ON="stack r_pp_light")
         self.assertEqual(rc, 1, out)

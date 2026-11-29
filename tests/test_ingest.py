@@ -8,9 +8,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INGEST = os.path.join(REPO, "tools", "ingest.py")
 
 
-def fake_fits(path, creator, filt="IRCUT", obj="M 31", size=20000):
+def fake_fits(path, creator, filt="IRCUT", obj="M 31", size=20000, site=None):
     cards = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    0",
-             "CREATOR = '%s'" % creator, "FILTER  = '%s'" % filt, "OBJECT  = '%s'" % obj, "END"]
+             "CREATOR = '%s'" % creator, "FILTER  = '%s'" % filt, "OBJECT  = '%s'" % obj]
+    if site:
+        cards += ["SITELONG=             %8.4f / longitude" % site[1], "SITELAT =             %8.4f / latitude" % site[0]]
+    cards.append("END")
     hdr = "".join(c.ljust(80) for c in cards).ljust(2880).encode("latin1")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
@@ -139,6 +142,88 @@ class IngestTest(unittest.TestCase):
         rc, out = self.run_ingest("--yes")
         self.assertIn("CONFLICTS", out)
         self.assertEqual(open(dst, "rb").read(), b"different")
+
+
+
+HOME, TX = (47.73, -122.17), (31.55, -99.38)
+
+
+class SiteTest(unittest.TestCase):
+    """A Starfront-style download: one flat folder mixing a rental S30 Pro night and
+    home S50 Pro frames (plus the app's name_1.fit duplicate copies)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.arc = os.path.join(self.tmp, "Astro")
+        os.makedirs(os.path.join(self.arc, "Targets", "IC1318_Sadr-Region"))
+        touch(os.path.join(self.arc, "MANIFEST.sha256"), b"")
+        self.src = os.path.join(self.tmp, "Seestar_Fit_2026-11-23_19-38-52")
+        # sorted first: the S30 frames (this used to decide the scope for the whole folder)
+        for t in ("023209", "023221", "023232"):
+            fake_fits(os.path.join(self.src, "Light_IC 443_10.0s_LP_20261123-%s.fit" % t),
+                      "ZWO Seestar S30 Pro", filt="LP", obj="IC 443", site=TX)
+        for t in ("195156", "195211"):
+            n = os.path.join(self.src, "Light_mosaic_Sadr_10.0s_IRCUT_20260920-%s" % t)
+            fake_fits(n + ".fit", "ZWO Seestar S50 Pro", obj="Sadr", site=HOME)
+            shutil.copyfile(n + ".fit", n + "_1.fit")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def sites(self, text):
+        touch(os.path.join(self.arc, "_tools", "sites.tsv"), text.encode())
+
+    def run_ingest(self, *args):
+        p = subprocess.run([sys.executable, INGEST, self.src, "--archive", self.arc] + list(args),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return p.returncode, p.stdout
+
+    def exists(self, rel):
+        return os.path.exists(os.path.join(self.arc, rel))
+
+    def test_site_tag_and_per_file_scope(self):
+        self.sites("# tag\tlat\tlon\n-\t47.7\t-122.2\nTX\t31.5\t-99.4\n")
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.exists("Targets/IC443/raw/2026-11-22_S30-TX_LP/Light_IC 443_10.0s_LP_20261123-023209.fit"))
+        self.assertTrue(self.exists("Targets/IC1318_Sadr-Region/raw/2026-09-20_S50_mosaic_IRCUT/"
+                                    "Light_mosaic_Sadr_10.0s_IRCUT_20260920-195156.fit"))   # home: untagged, still S50
+        self.assertIn("skipping 2 duplicate copies", out)
+        self.assertNotIn("Not recognized", out)
+        self.assertEqual(len(open(os.path.join(self.arc, "MANIFEST.sha256")).read().splitlines()), 5)
+        q = open(os.path.join(self.arc, "_tools", "stack-queue.tsv")).read().splitlines()
+        self.assertIn("IC443\t2026-11-22_S30-TX_LP", q)
+
+    def test_unknown_site_is_not_copied(self):
+        self.sites("-\t47.7\t-122.2\n")
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("UNKNOWN SITE", out)
+        self.assertIn("31.55, -99.38", out)
+        self.assertFalse(self.exists("Targets/IC443"))
+        self.assertTrue(self.exists("Targets/IC1318_Sadr-Region/raw/2026-09-20_S50_mosaic_IRCUT"))
+
+    def test_two_locations_without_sites_file_stop(self):
+        rc, out = self.run_ingest("--dry-run")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("more than one location", out)
+
+    def test_site_option_overrides_headers(self):
+        os.remove(os.path.join(self.src, "Light_mosaic_Sadr_10.0s_IRCUT_20260920-195156.fit"))
+        os.remove(os.path.join(self.src, "Light_mosaic_Sadr_10.0s_IRCUT_20260920-195211.fit"))
+        rc, out = self.run_ingest("--yes", "--site", "tx")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.exists("Targets/IC443/raw/2026-11-22_S30-TX_LP"))
+        # with the originals gone, the _1 copies are no longer duplicates, so they are left alone
+        self.assertIn("Not recognized", out)
+
+    def test_integration_time_from_exposure(self):
+        fake_fits(os.path.join(self.src, "Light_IC 443_30.0s_LP_20261123-030000.fit"),
+                  "ZWO Seestar S30 Pro", filt="LP", obj="IC 443", site=TX)
+        self.sites("-\t47.7\t-122.2\nTX\t31.5\t-99.4\n")
+        rc, out = self.run_ingest("--dry-run")
+        self.assertIn("IC443/raw/2026-11-22_S30-TX_LP  (4 light frames, 0.0 h)", out)
+        self.assertNotIn("at 10 s", out)
 
 
 if __name__ == "__main__":
