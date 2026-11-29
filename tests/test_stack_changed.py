@@ -15,8 +15,11 @@ while [ $# -gt 0 ]; do case "$1" in -s) S="$2"; shift 2;; -d) D="$2"; shift 2;; 
 [ -n "${SIRIL_FAIL_ON:-}" ] && grep -q -- "$SIRIL_FAIL_ON" "$S" && exit 1
 W=$(awk '$1=="cd"{print $2; exit}' "$S")
 OUT=$(grep -o -- '-out=[^ ]*' "$S" | tail -1 | cut -d= -f2)
-if grep -q 'seqplatesolve pp_light' "$S"; then
-  n=$(ls "$D" | wc -l); mkdir -p "$W"; for i in $(seq 1 "$n"); do echo "R0 x"; done > "$W/pp_light_.seq"
+if grep -q 'calibrate light' "$S"; then
+  mkdir -p "$W"; ls "$D" | wc -l > "$W/.frames"
+elif grep -q 'seqplatesolve pp_light' "$S"; then
+  n=$(cat "$W/.frames"); for i in $(seq 1 "$n"); do echo "R0 x"; done > "$W/pp_light_.seq"
+  echo "$(grep -o 'setref pp_light [0-9]*' "$S")" >> "$W/../refs.log"
 elif grep -q 'seqapplyreg pp_light' "$S"; then
   echo "S 'r_pp_light_' 1 5 5 0 -1 1" > "$W/r_pp_light_.seq"
 elif grep -q '^stack ' "$S"; then
@@ -79,6 +82,20 @@ class StackChangedTest(unittest.TestCase):
     def results(self):
         proc = os.path.join(self.arc, "Targets", "M31_Andromeda-Galaxy", "processing")
         return sorted(d for d in os.listdir(proc) if d != "batch-masters") if os.path.isdir(proc) else []
+
+    def test_plate_solve_retries_with_another_reference(self):
+        # The middle frame (35 of 70) as reference fails, as when Siril can't finish with an unsolvable reference.
+        rc, out = self.run_cmd(["bash", STACK, "M31_Andromeda-Galaxy", "--nights", "2026-10-19_S50_mosaic_IRCUT",
+                                "--keep"], SIRIL_FAIL_ON="setref pp_light 35$")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("plate-solving with frame 35 of 70 as the reference", out)
+        self.assertIn("trying another", out)
+        self.assertIn("plate-solving with frame 18 of 70 as the reference", out)
+        self.assertEqual(len(self.results()), 1)
+        rc, out = self.run_cmd(["bash", STACK, "M31_Andromeda-Galaxy", "--nights", "2026-10-19_S50_LP", "--keep"],
+                               SIRIL_FAIL_ON="seqplatesolve")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("failed with every reference tried", out)
 
     def test_dry_run_plans_groups_and_leaves_queue(self):
         before = self.queued()

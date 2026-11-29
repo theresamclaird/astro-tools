@@ -311,20 +311,40 @@ for b in $(seq 1 "$NBATCH"); do
     bcount=$((bcount + CNT[i]))
   done
 
-  cat > "$B/solve.ssf" <<EOF
+  cat > "$B/debayer.ssf" <<EOF
 requires 1.4.0
 set16bits
 setext fit
 link light -date -out=$B/work
 cd $B/work
 calibrate light -debayer
-seqplatesolve pp_light
 close
 EOF
   echo "  copied $(ls "$B/links" | wc -l | tr -d ' ') raw frames to scratch ($(date +%T))"
   echo "  1/3 debayer + plate-solve ($(date +%T))"
-  siril -d "$B/links" -s "$B/solve.ssf"
+  siril -d "$B/links" -s "$B/debayer.ssf"
   rm -rf "$B/links"                       # the scratch copies of the raw frames
+  # Plate-solve with a mid-session frame as the sequence's reference. Siril cannot
+  # finish the solve when the reference (by default the first frame, often taken in
+  # twilight or while the scope settles) is one that does not solve; if the middle
+  # one doesn't either, try a quarter and three quarters of the way through.
+  solve_ok=0
+  for ref in $(( (bcount + 1) / 2 )) $(( (bcount + 3) / 4 )) $(( (3 * bcount + 3) / 4 )); do
+    [ "$ref" -ge 1 ] || ref=1
+    cat > "$B/solve.ssf" <<EOF
+requires 1.4.0
+set16bits
+setext fit
+cd $B/work
+setref pp_light $ref
+seqplatesolve pp_light
+close
+EOF
+    echo "  plate-solving with frame $ref of $bcount as the reference ($(date +%T))"
+    if siril -s "$B/solve.ssf"; then solve_ok=1; break; fi
+    echo "  plate-solving failed with that reference; trying another"
+  done
+  [ "$solve_ok" -eq 1 ] || { echo "Plate-solving failed with every reference tried; see the log above. Nothing deleted."; exit 1; }
   solved=$(reg_count "$B/work" pp_light)
   if [ "$solved" -eq 0 ]; then
     echo "Plate-solving left no registration data in $B/work/pp_light_.seq."
