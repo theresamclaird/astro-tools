@@ -95,6 +95,7 @@ astro-nightly            # ingest -> backup -> stack --changed
 | `astro-frame-stats` | Measures every frame of one night (sharpness, roundness, background, star count, by mosaic panel), shows what each filter cut would drop, and optionally stacks the night with several filters to compare |
 | `astro-process` | Takes a stacked linear image through crop, background extraction, plate-solve, colour calibration and a two-pass stretch in Siril, choosing every stretch setting from the measured sky level, and writes a 16-bit TIFF for Photoshop |
 | `astro-merge-targets` | Merges one target's raw data into another (two objects in one field of view, such as IC 5070 inside the NGC 7000 mosaic), rewriting the manifest, stacking queue and notes, and routing future sessions to the merged target |
+| `astro-dashboard` | A local web dashboard of the archive: hours per target and per site, nights, processed images with side-by-side comparison, and backup status, read live from the folders |
 | `seestar-split-panels` | Groups a mosaic's subs into one folder per panel by clustering their RA/Dec |
 | `seestar-reject-frames` | Finds and sets aside frames spoiled by an obstruction (e.g. a lit tree branch) |
 | `seestar-stack-panels` | Stacks each panel into a master with Siril |
@@ -395,6 +396,41 @@ names or unique prefixes. Start with `--dry-run`.
 Afterwards, restack DEST (`astro-stack DEST --dry-run` first): nights whose
 frame count changed are restacked, the other stored masters are reused.
 
+### astro-dashboard
+
+```
+astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open]
+```
+
+Serves a dashboard at <http://127.0.0.1:8765/> showing what the archive holds.
+The folders are the only source of truth: every page load reads `Targets/`,
+`_tools/` and `incoming/` again (well under a second), so the dashboard is
+current as soon as `astro-ingest` or `astro-backup` finishes. It never writes
+to the archive.
+
+- **Overview**: total integration, hours per night stacked by site, hours by
+  site, and a card per target with its newest processed image.
+- **Site filter** (top right): every number, chart and list follows it. Sites
+  come from session folder names (`S30-TX` is site `TX`; no tag is home) and
+  their display names from `_tools/site-names.tsv` (`tag<TAB>name`, `-` for home).
+- **Target pages**: integration over time per site, hours by filter and scope,
+  every session, and every image in `processing/`, `final/` and
+  `seestar-stacks/`. Each astro-stack run shows the hours and nights it used
+  (from its `README.txt`; a `final/` folder with the same name inherits them).
+  Tick **Compare** on two to four images to view them side by side or, for two,
+  with a swipe divider. Comparison links can be bookmarked.
+- **Backups & pipeline**: each backup destination's last good run, last full
+  check and how many sessions it is missing; anything not yet backed up; the
+  `incoming/` folder; the stacking queue; free disk space.
+
+A session counts as backed up when nothing in it changed after the start of
+the last complete backup to `ASTRO_NAS`. JPG/PNG/TIFF previews and auto-stretched
+previews of linear FITS stacks are made on first view and cached in
+`~/.cache/astro-tools/dashboard/` (safe to delete). PSD files are not previewed.
+
+It listens on 127.0.0.1 only, as there is no login. To keep it running, use a
+systemd user service (`systemctl --user`), or start it when needed.
+
 ### Mosaics
 
 There are two ways to turn a Seestar mosaic into an image:
@@ -442,6 +478,7 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
   _tools/
     targets.tsv                              optional extra name mappings
     sites.tsv                                observing sites for site tags
+    site-names.tsv                           optional display names for sites (astro-dashboard)
     logs/                                    astro-backup logs
 ```
 
