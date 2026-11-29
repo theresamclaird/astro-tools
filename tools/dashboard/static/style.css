@@ -313,3 +313,6 @@ dialog.dlg::backdrop { background: rgba(0, 0, 0, .45); }
 dialog.dlg h2 { font-size: 17px; margin-bottom: 8px; }
 dialog.dlg .dlg-body { color: var(--text-secondary); font-size: 13.5px; }
 dialog.dlg .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.form-row select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+.run-grid .card-body { min-width: 0; }

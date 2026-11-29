@@ -37,6 +37,13 @@ if "--dry-run" in sys.argv:
 else:
     print("Fetched and verified 533 file(s), 8.8 GB, into /x/incoming/hermes.")
 """
+CLEAN = """#!/usr/bin/env python3
+import sys
+print("args:", " ".join(sys.argv[1:]))
+print("Keeping 2: not in the archive")
+print("Keeping 1: archived but not yet backed up (run astro-backup)")
+print(("Would delete" if "--dry-run" in sys.argv else "Deleted") + " 5 file(s), 1.2 GB, at x.")
+"""
 SLOW = """#!/bin/bash
 echo "start $*"
 trap 'echo "got interrupt"; exit 130' INT
@@ -67,6 +74,7 @@ class JobsTest(unittest.TestCase):
         self.repo = os.path.join(self.tmp, "repo")
         write(os.path.join(self.repo, "tools", "ingest.py"), INGEST)
         write(os.path.join(self.repo, "tools", "fetch.py"), FETCH)
+        write(os.path.join(self.repo, "tools", "clean.py"), CLEAN)
         write(os.path.join(self.repo, "tools", "backup-to-nas.sh"), SLOW)
         write(os.path.join(self.repo, "tools", "stack", "astro-stack.sh"), SLOW)
         write(os.path.join(self.repo, "tools", "nightly.sh"), SLOW)
@@ -133,6 +141,22 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.mgr.options(self.data())["fetch_sources"], ["hermes:Download"])
         with self.assertRaises(jobs.JobError):
             self.manager(fetch_sources=()).start("fetch", {"dry_run": True}, self.data())
+
+    def test_clean(self):
+        j = self.wait_done(self.mgr.start("clean", {"dry_run": True}, self.data())["id"])
+        self.assertIn("args: --dry-run", self.log(j["id"]))
+        self.assertEqual((j["summary"]["would_delete"], j["summary"]["would_gb"]), (5, 1.2))
+        self.assertEqual(j["summary"]["kept"], {"not in the archive": 2,
+                                                "archived but not yet backed up (run astro-backup)": 1})
+        j = self.wait_done(self.mgr.start("clean", {}, self.data())["id"])
+        self.assertIn("args: --yes", self.log(j["id"]))
+        self.assertEqual(j["summary"]["deleted"], 5)
+        with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: ["/media/Seestar/MyWorks"]):
+            j = self.wait_done(self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())["id"])
+        self.assertIn("args: /media/Seestar/MyWorks --dry-run", self.log(j["id"]))
+        with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: []):
+            with self.assertRaises(jobs.JobError):
+                self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())
 
     def test_validation(self):
         d = self.data()

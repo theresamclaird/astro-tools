@@ -90,6 +90,7 @@ astro-nightly            # ingest -> backup -> stack --changed
 |---|---|
 | `astro-ingest` | Files new Seestar output into the archive by target and night, verifies every copy, updates `MANIFEST.sha256` and each target's `notes.md`, and queues the new nights for stacking |
 | `astro-fetch` | Copies Seestar files that are not archived yet (e.g. from the Seestar app's download cache on a Mac, over SSH) into `incoming/`, checking each against a checksum made at the source |
+| `astro-clean` | Deletes copies (in `incoming/`, the Seestar app's cache on a Mac, a telescope) of files that are archived with the same SHA-256 and in the last verified backup; keeps and lists everything else |
 | `astro-backup` | Copies the archive to the NAS over SSH (or to a mounted share), never deleting there, then verifies what it copied (or, with `--full`, the whole copy against `MANIFEST.sha256`) and repairs bad copies from the archive |
 | `astro-stack` | Stacks every night of one target from the archive with Siril: plate-solves each frame, registers onto the full mosaic canvas, stacks, and writes the result to the target's `processing/` folder. `--changed` does this for every target with newly queued nights |
 | `astro-nightly` | Runs `astro-ingest`, `astro-backup` and `astro-stack --changed` in order, stopping at the first failure |
@@ -177,6 +178,34 @@ On the Mac: turn on System Settings > General > Sharing > Remote Login, and in
 its (i) turn on **Allow full disk access for remote users** (macOS otherwise
 hides the app's folder from SSH). Then `ssh-copy-id <mac>` once from the
 archive computer.
+
+### astro-clean
+
+```
+astro-clean [SOURCE ...] [--dry-run] [--yes] [--archive PATH] [--even-if-app-running]
+```
+
+After an ingest and a backup, the copies the files came from only take space.
+astro-clean deletes a file only if **both** hold:
+
+1. its SHA-256, computed where the file is, equals the `MANIFEST.sha256` entry
+   of an archived file with the same name (for an extra copy `name_1.fit`, of
+   `name.fit`), and
+2. that archived file is older than the start of the last complete, verified
+   backup to `ASTRO_NAS`.
+
+Everything else is kept and listed with the reason ("not in the archive",
+"same name but different contents", "archived but not yet backed up", ...).
+SOURCE is a folder or `host:path`; the default is `<archive>/incoming` plus each
+`ASTRO_FETCH` source. A plugged-in telescope can be given explicitly, e.g.
+`astro-clean /run/media/$USER/Seestar/MyWorks`. The archive itself is never a
+valid source (only `incoming/`). Folders are kept except inside `incoming/`.
+A Mac source is skipped while the Seestar app is open there. It asks before
+deleting unless `--yes`.
+
+The Seestar app keeps a list of what it has downloaded and does not notice
+files removed from its cache: it shows no errors and does not download them
+again.
 
 ### astro-backup
 

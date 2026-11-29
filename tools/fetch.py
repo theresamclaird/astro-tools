@@ -46,8 +46,10 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAli
        "-o", "ServerAliveCountMax=8"]
 
 # Runs at the source (macOS or Linux), in the source folder: "size<TAB>relative path" per FITS file.
-LIST = r"""find . -type f \( -iname '*.fit' -o -iname '*.fits' \) ! -name '._*' -print0 |
-if stat -f %z . >/dev/null 2>&1; then xargs -0 stat -f '%z	%N'; else xargs -0 stat -c '%s	%n'; fi"""
+# find -exec (not xargs) so an empty folder lists nothing instead of running stat with no arguments.
+LIST = r"""if stat -f %z . >/dev/null 2>&1
+then find . -type f \( -iname '*.fit' -o -iname '*.fits' \) ! -name '._*' -exec stat -f '%z	%N' {} +
+else find . -type f \( -iname '*.fit' -o -iname '*.fits' \) ! -name '._*' -exec stat -c '%s	%n' {} +; fi"""
 # Reads NUL-separated paths on stdin, writes a tar of them (without macOS metadata).
 TAR = "COPYFILE_DISABLE=1 tar $(tar --version 2>/dev/null | grep -q bsdtar && echo --no-mac-metadata --no-xattrs) --null -T - -cf -"
 # Reads NUL-separated paths on stdin, prints "sha256  path" for each.

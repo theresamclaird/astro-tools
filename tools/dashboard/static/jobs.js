@@ -3,7 +3,7 @@
 
 const JOBS = { list: [], enabled: false, options: null, optSig: "", runningId: null, timer: null, viewer: null };
 const TOKEN = (document.querySelector('meta[name="astro-token"]') || {}).content || "";
-const JOB_NAMES = { fetch: "astro-fetch", ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };
+const JOB_NAMES = { clean: "astro-clean", fetch: "astro-fetch", ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };
 const MAX_LOG_LINES = 4000;
 
 async function apiPost(path, body) {
@@ -153,6 +153,12 @@ async function cancelJob(j) {
 
 /* Each action: what it runs, in words, for the confirmation. */
 const ACTIONS = {
+  cleanCheck: (source) => startJob("clean", { source, dry_run: true }),
+  cleanRun: (source, n, gb) => startJob("clean", { source }, {
+    title: `Delete ${fmtInt(n)} file${n === 1 ? "" : "s"}?`, ok: "Delete", danger: true,
+    html: `<p>Deletes ${fmtInt(n)} file${n === 1 ? "" : "s"} (${gb} GB) from ${source === "seestar" ? "the connected Seestar" : "<span class=\"mono\">incoming/</span> and the fetch sources"}.</p>
+      <p>Each one has the same SHA-256 as a file in the archive, and that file is in the last verified backup to ${esc(destName(S.data.backup_primary))}. Files that are not, are kept.</p>
+      <p class="muted">The archive is never touched. The check runs again right before deleting, so nothing new is deleted by surprise.</p>` }),
   fetchCheck: () => startJob("fetch", { dry_run: true }),
   fetchRun: (n, gb) => startJob("fetch", {}, {
     title: `Fetch ${fmtInt(n)} new file${n === 1 ? "" : "s"}?`, ok: "Fetch",
@@ -240,6 +246,13 @@ function renderJobs() {
       <div class="form-row">${actionBtn("Check what's new", () => ACTIONS.ingestCheck($("#ing-src").value), { primary: true, disabled: anySource ? "" : "Nothing to ingest: incoming/ is empty and no Seestar is connected" })}</div>
       <p class="muted small-print">The check is a dry run. Its result page has the button that copies the new files.</p>
     </div></div>
+    <div class="card"><div class="card-head"><h2>Clean up</h2></div><div class="card-body">
+      <p class="muted">Delete copies that are safely archived and backed up: from incoming/${fs.length ? " and the fetch source" : ""}, or from a connected Seestar.</p>
+      <div class="form-row"><select id="cl-src" aria-label="Where to clean"><option value="default">incoming/${fs.length ? " + " + esc(fs.map((x) => x.split(":")[0]).join(", ")) : ""}</option>
+        <option value="seestar" ${o.seestar.length ? "" : "disabled"}>Seestar on USB ${o.seestar.length ? "" : "(not connected)"}</option></select></div>
+      <div class="form-row">${actionBtn("Check what can go", () => ACTIONS.cleanCheck($("#cl-src").value), { primary: true })}</div>
+      <p class="muted small-print">The check deletes nothing; its result page has the button that does.</p>
+    </div></div>
     <div class="card"><div class="card-head"><h2>Back up</h2></div><div class="card-body">
       <p class="muted">Copy new and changed files to a backup and verify them. Nothing is ever deleted there.</p>
       <div class="form-row"><select id="bk-dest" aria-label="Destination">${dests.map((d) => `<option value="${esc(d.dest)}" ${d.available ? "" : "disabled"}>${esc(destName(d.dest))}${d.primary ? " (primary)" : ""}${d.available ? "" : " (not connected)"}</option>`).join("")}</select>
@@ -291,7 +304,19 @@ function jobOutcomeHTML(j) {
   const ok = j.status === "succeeded" || j.status === "finished";
   const rows = [];
   const src = (j.params && j.params.source) || "incoming";
-  if (j.kind === "fetch" && ok && s.would_copy != null) {
+  const keptHTML = (k) => Object.keys(k || {}).length ? `<div class="secondary" style="margin-top:6px">Kept: ${Object.entries(k).map(([why, n]) => `${fmtInt(n)} ${esc(why)}`).join(" · ")}</div>` : "";
+  const csrc = (j.params && j.params.source) || "default";
+  if (j.kind === "clean" && s.app_open) rows.push(`<p>${status("warning", "The Seestar app is open on the Mac, so its download cache was skipped")} Quit the app and check again.</p>`);
+  if (j.kind === "clean" && s.no_backup) rows.push(`<p>${status("warning", "No verified backup yet, so nothing can be deleted")} Run a backup first.</p>`);
+  if (j.kind === "clean" && ok && s.would_delete) {
+    rows.push(`<div class="outcome-big">${fmtInt(s.would_delete)} file${s.would_delete === 1 ? "" : "s"} can go <small>(${s.would_gb} GB)</small></div>
+      <div class="secondary">same SHA-256 as the archive, and backed up</div>${keptHTML(s.kept)}
+      <div class="form-row">${actionBtn(`Delete ${fmtInt(s.would_delete)} files`, () => ACTIONS.cleanRun(csrc, s.would_delete, s.would_gb), { primary: true })}</div>`);
+  } else if (j.kind === "clean" && ok && s.deleted != null) {
+    rows.push(`<div class="outcome-big">Deleted ${fmtInt(s.deleted)} files <small>(${s.deleted_gb} GB freed)</small></div>${keptHTML(s.kept)}`);
+  } else if (j.kind === "clean" && ok && !s.app_open && !s.no_backup) {
+    rows.push(`<p>${status("good", "Nothing to delete")}</p>${keptHTML(s.kept)}`);
+  } else if (j.kind === "fetch" && ok && s.would_copy != null) {
     rows.push(`<div class="outcome-big">${fmtInt(s.would_copy)} new file${s.would_copy === 1 ? "" : "s"} <small>(${s.would_gb} GB)</small></div>
       <div class="secondary">not archived yet; the output lists them by target and night</div>
       <div class="form-row">${actionBtn(`Fetch ${fmtInt(s.would_copy)} files`, () => ACTIONS.fetchRun(s.would_copy, s.would_gb), { primary: true })}</div>`);
@@ -316,7 +341,8 @@ function jobOutcomeHTML(j) {
     rows.push(`<div class="form-row">${prim ? actionBtn(`Back up to ${destName(prim)}`, () => ACTIONS.backup(prim, false), { primary: true }) : ""}
       ${actionBtn("Preview stacking", () => ACTIONS.stack("", true))}</div>`);
   } else if (j.kind === "backup" && s.verified) {
-    rows.push(`<p>${ok ? status("good", s.verified) : status("critical", s.verified)}</p>`);
+    rows.push(`<p>${ok ? status("good", s.verified) : status("critical", s.verified)}</p>
+      ${ok ? `<div class="form-row">${actionBtn("Check what can be cleaned up", () => ACTIONS.cleanCheck("default"))}</div>` : ""}`);
   } else if (j.kind === "stack" && j.dry_run && ok) {
     rows.push(`<div class="form-row">${actionBtn(j.params.target ? `Stack ${j.params.target}` : "Stack all queued nights", () => ACTIONS.stack(j.params.target || "", false), { primary: true })}</div>`);
   } else if (j.kind === "nightly" && j.dry_run && ok) {
