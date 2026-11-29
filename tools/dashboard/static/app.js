@@ -198,6 +198,7 @@ function render() {
   let html = S.error ? `<div class="error-banner">${esc(S.error)}</div>` : "";
   if (r.name === "target") html += renderTarget(r.arg);
   else if (r.name === "jobs") html += r.arg ? renderJob(r.arg) : renderJobs();
+  else if (r.name === "sky") html += renderSky();
   else if (r.name === "sessions") html += renderSessions();
   else if (r.name === "backups") html += renderBackups();
   else html += renderOverview();
@@ -245,6 +246,7 @@ function renderOverview() {
       <div class="detail">${lastSess ? `<a href="#/target/${encodeURIComponent(lastSess.t.id)}">${esc(lastSess.t.label)}</a> · ${fmtH(lastSess.seconds)} h · ${esc(siteName(lastSess.site))}` : ""}</div></div>
     <div class="card tile"><div class="label">Backup</div><div class="value" style="font-size:16px;margin-top:8px">${status(bk.level, bk.text)}</div>
       <div class="detail"><a href="#/backups">${esc(bk.detail)}</a></div></div>
+    ${skyTileHTML()}
     ${arch ? `<div class="card tile"><div class="label">Archive drive</div><div class="value" style="font-size:20px">${fmtBytes(arch.free)} <small>free</small></div>
       <div class="meter ${arch.used / arch.total > 0.85 ? "warn" : ""}" style="margin-top:8px" role="img" aria-label="${Math.round(arch.used / arch.total * 100)}% used"><span style="width:${(arch.used / arch.total * 100).toFixed(1)}%"></span></div>
       <div class="detail">${fmtBytes(arch.used)} of ${fmtBytes(arch.total)} used</div></div>` : ""}
@@ -822,6 +824,7 @@ document.addEventListener("keydown", (e) => {
 /* ---------- page bindings ---------- */
 function bindPage(r) {
   bindJobPage(r);
+  if (r.name === "sky") bindSky();
   $$("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
     const el = document.getElementById(b.dataset.toggleTable); el.hidden = !el.hidden;
     b.textContent = el.hidden ? "Show table" : "Hide table";

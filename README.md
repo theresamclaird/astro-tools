@@ -497,6 +497,16 @@ they would from a terminal.
   (from its `README.txt`; a `final/` folder with the same name inherits them).
   Tick **Compare** on two to four images to view them side by side or, for two,
   with a swipe divider. Comparison links can be bookmarked.
+- **Sky**: planning for the next 30 nights at each site. Tonight's Moon (phase,
+  rise and set), sunset, astronomical darkness, and the dark window with no
+  Moon; a chart of every night's dark-and-moonless hours through the lunar
+  cycle (click a night to plan it); each target's meridian time, peak altitude,
+  dark moonless hours above 30° and distance from the Moon; and an altitude
+  chart through the night for up to five targets. Target positions come from
+  the FITS headers of their frames; times are local to each site, from an
+  optional third column in `_tools/site-names.tsv` (e.g. `TX<TAB>Texas<TAB>America/Chicago`,
+  default: this computer's time zone). Computed locally with low-precision
+  Sun and Moon formulas: rise, set and twilight times to within a minute or two.
 - **Backups & pipeline**: each backup destination's last good run, last full
   check and how many sessions it is missing; anything not yet backed up; the
   `incoming/` folder; the stacking queue; free disk space. A destination you no
@@ -581,7 +591,7 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
   _tools/
     targets.tsv                              optional extra name mappings
     sites.tsv                                observing sites for site tags
-    site-names.tsv                           optional display names for sites (astro-dashboard)
+    site-names.tsv                           optional display names and time zones for sites (astro-dashboard)
     logs/                                    astro-backup logs
 ```
 

@@ -316,3 +316,11 @@ dialog.dlg .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; ma
 
 .form-row select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 .run-grid .card-body { min-width: 0; }
+
+/* ---- sky ---- */
+:root { --night-twilight: #efeee9; --night-moon: #d6d4cc; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { --night-twilight: #232322; --night-moon: #3a3a37; } }
+:root[data-theme="dark"] { --night-twilight: #232322; --night-moon: #3a3a37; }
+.sky-tonight .tile { padding: 14px 16px; }
+@media (max-width: 900px) { .sky-tonight .tile { grid-column: span 1 !important; } }
+table.sky-targets td, table.sky-targets th { padding: 6px 8px; }

@@ -87,21 +87,43 @@ def load_sites(archive):
                 sites[tag] = {"lat": float(f[1]), "lon": float(f[2])}
             except ValueError:
                 continue
-    names = {}
-    path = os.path.join(archive, "_tools", "site-names.tsv")
+    names, zones = {}, {}
+    path = os.path.join(archive, "_tools", "site-names.tsv")      # tag<TAB>name[<TAB>time zone]
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as fh:
             lines = fh.readlines()
         for line in lines:
             if not line.strip() or line.lstrip().startswith("#") or "\t" not in line:
                 continue
-            tag, name = line.rstrip("\n").split("\t", 1)
-            names["" if tag.strip() in HOME_NAMES else tag.strip().upper()] = name.strip()
+            f = line.rstrip("\n").split("\t")
+            key = "" if f[0].strip() in HOME_NAMES else f[0].strip().upper()
+            names[key] = f[1].strip()
+            if len(f) > 2 and f[2].strip():
+                zones[key] = f[2].strip()
     sites.setdefault("", {"lat": None, "lon": None})
     for tag, s in sites.items():
         s["tag"] = tag
         s["name"] = names.get(tag) or ("Home" if tag == "" else tag)
+        s["tz"] = zones.get(tag) or local_zone()
     return sites
+
+
+def local_zone():
+    """This computer's time zone name (e.g. America/Los_Angeles), the default for a site."""
+    tz = os.environ.get("TZ", "").lstrip(":")
+    if tz and "/" in tz:
+        return tz
+    try:
+        real = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in real:
+            return real.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    try:
+        with open("/etc/timezone") as fh:
+            return fh.read().strip() or "UTC"
+    except OSError:
+        return "UTC"
 
 
 def _files(path):

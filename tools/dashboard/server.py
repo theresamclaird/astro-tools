@@ -40,6 +40,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import archive_index  # noqa: E402
 import jobs           # noqa: E402
+import sky            # noqa: E402
 import previews       # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
@@ -109,6 +110,35 @@ class State:
     def current(self):
         self.snapshot()
         return self.data
+
+    def sky(self, date, days):
+        """Night planning for every site with coordinates: the next nights, and one night's altitude curves."""
+        import datetime
+        data = self.current()
+        key = tuple(t["id"] for t in data["targets"])
+        if getattr(self, "_coords_key", None) != key:
+            self._coords = sky.target_coords(self.archive, data["targets"])
+            self._coords_key = key
+        sites = [s for s in data["sites"] if s.get("lat") is not None]
+        today = datetime.datetime.now().date()
+        try:
+            sel = datetime.date.fromisoformat(date) if date else None
+        except ValueError:
+            sel = None
+        n = max(1, min(90, int(days) if str(days).isdigit() else 30))
+        out = {"targets": self._coords, "sites": [], "phases": [],
+               "good_alt": sky.GOOD_ALT, "dark_sun": sky.DARK_SUN}
+        for s in sites:
+            local_today = datetime.datetime.now(sky.ZoneInfo(s["tz"]))
+            start = (local_today - datetime.timedelta(hours=12)).date()     # before noon: still last night
+            nights = [sky.night(s, start + datetime.timedelta(days=i), self._coords) for i in range(n)]
+            pick = sel or start
+            out["sites"].append({"tag": s["tag"], "name": s["name"], "tz": s["tz"], "lat": s["lat"], "lon": s["lon"],
+                                 "tonight": start.isoformat(), "nights": nights,
+                                 "curves": sky.curves(s, pick, self._coords), "curves_date": pick.isoformat()})
+        start_utc = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
+        out["phases"] = [{"time": t.isoformat(), "name": nm} for t, nm in sky.principal_phases(start_utc, n + 2)]
+        return out
 
     def invalidate(self, *_):
         with self.lock:
@@ -186,6 +216,8 @@ class Handler(BaseHTTPRequestHandler):
                     if j["status"] == "running":
                         j["estimate"] = self.state.jobs.estimate(j, self.state.current()["backups"]["runs"])
                 return self.send_json(200, {"enabled": self.state.actions, "jobs": lst})
+            if path == "/api/sky":
+                return self.send_json(200, self.state.sky(q.get("date", [""])[0], q.get("days", ["30"])[0]))
             if path == "/api/jobs/options":
                 opts = self.state.jobs.options(self.state.current())
                 opts["enabled"] = self.state.actions
