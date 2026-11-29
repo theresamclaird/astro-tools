@@ -309,18 +309,19 @@ def read_config():
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 conf[k.strip()] = v.strip().strip('"').strip("'")
-    for k in ("ASTRO_ARCHIVE", "ASTRO_WORK", "ASTRO_NAS"):
+    for k in ("ASTRO_ARCHIVE", "ASTRO_WORK", "ASTRO_NAS", "ASTRO_FETCH"):
         if os.environ.get(k):
             conf[k] = os.environ[k]
     return conf
 
 
-def make_state(archive, work, nas, host, port, actions):
+def make_state(archive, work, nas, host, port, actions, fetch_sources=()):
     st = State(archive, work, nas)
     st.actions = actions
     names = set(LOOPBACK) | {host}
     st.hosts = {("[%s]:%d" if ":" in h else "%s:%d") % (h, port) for h in names}
-    st.jobs = jobs.JobManager(REPO, archive, CONFIG, STATE_DIR, nas=nas, on_finish=st.invalidate)
+    st.jobs = jobs.JobManager(REPO, archive, CONFIG, STATE_DIR, nas=nas, on_finish=st.invalidate,
+                              fetch_sources=fetch_sources)
     st.load_settings()
     return st
 
@@ -341,7 +342,8 @@ def main(argv=None):
         sys.exit("Archive not found at %s (no Targets/ folder). Set ASTRO_ARCHIVE or use --archive." % a.archive)
     local = a.host in LOOPBACK
     actions = not a.read_only and (local or a.allow_remote_actions)
-    Handler.state = make_state(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"), a.host, a.port, actions)
+    Handler.state = make_state(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"), a.host, a.port, actions,
+                               (conf.get("ASTRO_FETCH") or "").split())
     Handler.state.snapshot()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     httpd.daemon_threads = True

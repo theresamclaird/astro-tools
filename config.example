@@ -8,6 +8,10 @@ ASTRO_ARCHIVE=/Volumes/Astro
 # or a mounted folder such as /Volumes/home/Astrophotography
 ASTRO_NAS=nas:/volume1/homes/youruser/Astrophotography
 
+# Where astro-fetch copies new Seestar files from (space-separated): host:path over SSH,
+# or a mounted folder. For the Seestar app on a Mac (path relative to the home folder):
+# ASTRO_FETCH="mac:Library/Containers/com.zwoseestar.iscope/Data/Documents/LocalCache/Download"
+
 # Where the Seestar's MyWorks folder mounts (astro-ingest's default SOURCE).
 # Leave it commented out on Linux: the Seestar mounts in different places
 # (/run/media/$USER/..., or gvfs over MTP) and astro-ingest finds it itself.

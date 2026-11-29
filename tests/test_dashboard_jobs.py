@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools", "dashboard"))
@@ -27,6 +28,21 @@ print("progress 10%\\rprogress 50%\\rprogress 100%")
 print("New files to add: 3 (0.5 GiB)   already in archive: 7")
 if "--yes" in sys.argv:
     print("Copied and verified 3 file(s), 0.5 GiB.")
+"""
+FETCH = """#!/usr/bin/env python3
+import sys
+print("args:", " ".join(sys.argv[1:]))
+if "--dry-run" in sys.argv:
+    print("Would copy 533 new file(s), 8.8 GB, into /x/incoming/hermes:")
+else:
+    print("Fetched and verified 533 file(s), 8.8 GB, into /x/incoming/hermes.")
+"""
+CLEAN = """#!/usr/bin/env python3
+import sys
+print("args:", " ".join(sys.argv[1:]))
+print("Keeping 2: not in the archive")
+print("Keeping 1: archived but not yet backed up (run astro-backup)")
+print(("Would delete" if "--dry-run" in sys.argv else "Deleted") + " 5 file(s), 1.2 GB, at x.")
 """
 SLOW = """#!/bin/bash
 echo "start $*"
@@ -57,6 +73,8 @@ class JobsTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.repo = os.path.join(self.tmp, "repo")
         write(os.path.join(self.repo, "tools", "ingest.py"), INGEST)
+        write(os.path.join(self.repo, "tools", "fetch.py"), FETCH)
+        write(os.path.join(self.repo, "tools", "clean.py"), CLEAN)
         write(os.path.join(self.repo, "tools", "backup-to-nas.sh"), SLOW)
         write(os.path.join(self.repo, "tools", "stack", "astro-stack.sh"), SLOW)
         write(os.path.join(self.repo, "tools", "nightly.sh"), SLOW)
@@ -83,9 +101,9 @@ class JobsTest(unittest.TestCase):
                     pass
         shutil.rmtree(self.tmp)
 
-    def manager(self):
+    def manager(self, fetch_sources=("hermes:Download",)):
         return jobs.JobManager(self.repo, self.arc, self.conf, self.state, nas="nas:/x",
-                               on_finish=self.finished.append)
+                               on_finish=self.finished.append, fetch_sources=fetch_sources)
 
     def data(self):
         return archive_index.scan(self.arc, None, "nas:/x")
@@ -113,13 +131,41 @@ class JobsTest(unittest.TestCase):
         self.assertIn("--yes", self.log(j["id"]))
         self.assertEqual(j["summary"]["copied"], 3)
 
+    def test_fetch(self):
+        j = self.wait_done(self.mgr.start("fetch", {"dry_run": True}, self.data())["id"])
+        self.assertIn("args: --dry-run", self.log(j["id"]))
+        self.assertEqual((j["summary"]["would_copy"], j["summary"]["would_gb"]), (533, 8.8))
+        self.assertFalse(j["summary"]["nothing_new"])
+        j = self.wait_done(self.mgr.start("fetch", {}, self.data())["id"])
+        self.assertEqual(j["summary"]["copied"], 533)
+        self.assertEqual(self.mgr.options(self.data())["fetch_sources"], ["hermes:Download"])
+        with self.assertRaises(jobs.JobError):
+            self.manager(fetch_sources=()).start("fetch", {"dry_run": True}, self.data())
+
+    def test_clean(self):
+        j = self.wait_done(self.mgr.start("clean", {"dry_run": True}, self.data())["id"])
+        self.assertIn("args: --dry-run", self.log(j["id"]))
+        self.assertEqual((j["summary"]["would_delete"], j["summary"]["would_gb"]), (5, 1.2))
+        self.assertEqual(j["summary"]["kept"], {"not in the archive": 2,
+                                                "archived but not yet backed up (run astro-backup)": 1})
+        j = self.wait_done(self.mgr.start("clean", {}, self.data())["id"])
+        self.assertIn("args: --yes", self.log(j["id"]))
+        self.assertEqual(j["summary"]["deleted"], 5)
+        with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: ["/media/Seestar/MyWorks"]):
+            j = self.wait_done(self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())["id"])
+        self.assertIn("args: /media/Seestar/MyWorks --dry-run", self.log(j["id"]))
+        with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: []):
+            with self.assertRaises(jobs.JobError):
+                self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())
+
     def test_validation(self):
         d = self.data()
         bad = [("rm", {}), ("stack", {"target": "../etc"}), ("ingest", {"source": "/etc"}),
                ("backup", {"dest": "/tmp"}), ("ingest", {"source": "seestar", "dry_run": True})]
-        for kind, p in bad:
-            with self.assertRaises(jobs.JobError, msg=(kind, p)):
-                self.mgr.start(kind, p, d)
+        with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: []):    # whatever is plugged in here
+            for kind, p in bad:
+                with self.assertRaises(jobs.JobError, msg=(kind, p)):
+                    self.mgr.start(kind, p, d)
         self.assertEqual(self.mgr.list(), [])
 
     def test_recent_incoming_needs_confirmation(self):

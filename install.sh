@@ -26,6 +26,8 @@ done
 # command name | interpreter (py = the repo's Python, bash) | script path relative to the repo
 COMMANDS="
 astro-ingest|py|tools/ingest.py
+astro-fetch|py|tools/fetch.py
+astro-clean|py|tools/clean.py
 astro-backup|bash|tools/backup-to-nas.sh
 astro-stack|bash|tools/stack/astro-stack.sh
 astro-nightly|bash|tools/nightly.sh
