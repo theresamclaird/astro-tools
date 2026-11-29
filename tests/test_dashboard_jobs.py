@@ -150,6 +150,28 @@ class JobsTest(unittest.TestCase):
         self.mgr.cancel(j["id"])
         self.wait_done(j["id"])
 
+    def test_full_check_estimate(self):
+        write(os.path.join(self.repo, "tools", "backup-to-nas.sh"), """#!/bin/bash
+echo "=== $(date) backup x -> nas:/x (full verification)"
+echo "Archive: ~1200 GiB   Free at destination: 1 GiB"
+echo "=== $(date +%H:%M:%S) copy complete"
+echo "=== $(date +%H:%M:%S) verifying all 5 files (the destination checksums its own disks)"
+sleep 30
+""")
+        j = self.mgr.start("backup", {"full": True}, self.data())
+        self.assertTrue(wait_for(lambda: "verifying all" in self.log(j["id"])))
+        t0 = time.time() - 86400
+        runs = [{"dest": "nas:/x", "status": "ok", "verify_start": t0, "end": t0 + 1200 / 20 * 60, "archive_gib": 1200}]
+        e = self.mgr.estimate(self.mgr.get(j["id"]), runs)
+        self.assertEqual(e["phase"], "verifying")
+        self.assertAlmostEqual(e["expected_s"], 3600, delta=1)       # 1200 GiB at 20 GiB/min
+        self.assertLess(abs(e["verify_started"] - time.time()), 10)
+        self.assertTrue(self.mgr.backup_active())
+        self.assertIsNone(self.mgr.estimate(self.mgr.get(j["id"]), []).get("expected_s"))   # no history: no guess
+        self.mgr.cancel(j["id"])
+        self.wait_done(j["id"])
+        self.assertFalse(self.mgr.backup_active())
+
     def test_log_chunks_are_whole_lines(self):
         j = self.mgr.start("stack", {"changed": True}, self.data())
         self.assertTrue(wait_for(lambda: self.mgr.log_chunk(j["id"], 0)["text"]))

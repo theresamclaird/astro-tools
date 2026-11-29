@@ -67,7 +67,8 @@ class State:
     def snapshot(self, force=False):
         with self.lock:
             if force or self.body is None or time.time() - self.at > SCAN_TTL:
-                self.data = archive_index.scan(self.archive, self.work, self.nas)
+                active = self.jobs.backup_active() if self.jobs else False
+                self.data = archive_index.scan(self.archive, self.work, self.nas, active)
                 self.body = json.dumps(self.data, separators=(",", ":")).encode()
                 self.at = time.time()
             return self.body
@@ -147,7 +148,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/file":
                 return self.file(q.get("path", [""])[0])
             if path == "/api/jobs":
-                return self.send_json(200, {"enabled": self.state.actions, "jobs": self.state.jobs.list()})
+                lst = self.state.jobs.list()
+                for j in lst:
+                    if j["status"] == "running":
+                        j["estimate"] = self.state.jobs.estimate(j, self.state.current()["backups"]["runs"])
+                return self.send_json(200, {"enabled": self.state.actions, "jobs": lst})
             if path == "/api/jobs/options":
                 opts = self.state.jobs.options(self.state.current())
                 opts["enabled"] = self.state.actions

@@ -59,12 +59,12 @@ def _argv_of(pid):
 INTERPRETERS = re.compile(r"^(python[\d.]*|bash|sh|caffeinate|systemd-inhibit)$")
 
 
-def _runs_script(argv, rel):
-    """True if argv is an interpreter running the astro-tools script rel (e.g. tools/ingest.py)."""
+def _runs_script(argv, script):
+    """True if argv is an interpreter running the script at path script (this checkout's copy)."""
     if len(argv) < 2 or not INTERPRETERS.match(os.path.basename(argv[0])):
         return False
     first = next((a for a in argv[1:] if not a.startswith("-")), "")
-    return first.endswith("/" + rel)
+    return bool(first) and os.path.realpath(first) == os.path.realpath(script)
 
 
 def seestar_mounts():
@@ -147,7 +147,8 @@ class JobManager:
             if job.get("status") == "running":
                 # Started by an earlier dashboard. Still going? Watch it; otherwise mark it.
                 if job.get("pid") and _pid_alive(job["pid"]) and \
-                        any(_runs_script(_argv_of(p), job.get("script", "")) for p in self._group(job["pgid"])):
+                        any(_runs_script(_argv_of(p), os.path.join(self.repo, job.get("script", "")))
+                            for p in self._group(job["pgid"])):
                     threading.Thread(target=self._watch_orphan, args=(job,), daemon=True).start()
                 else:
                     job.update(status="interrupted", ended=job.get("ended") or os.path.getmtime(path))
@@ -199,7 +200,7 @@ class JobManager:
             pid = int(d)
             argv = _argv_of(pid)
             for kind, (_, rel, name) in TOOLS.items():
-                if name in out or not _runs_script(argv, rel):
+                if name in out or not _runs_script(argv, os.path.join(self.repo, rel)):
                     continue
                 try:
                     if os.getpgid(pid) in mine:
@@ -211,6 +212,35 @@ class JobManager:
         if "astro-nightly" in out:
             return [out["astro-nightly"]]
         return list(out.values())
+
+    def backup_active(self):
+        """Is any backup running now, from the dashboard or a terminal?"""
+        r = self.running()
+        if r and r["kind"] in ("backup", "nightly"):
+            return True
+        return any(e["kind"] in ("backup", "nightly") for e in self.external())
+
+    def estimate(self, job, runs):
+        """For a running whole-backup check: when it started and how long it should take, from past checks."""
+        if job["kind"] != "backup" or not job.get("params", {}).get("full") or job["status"] != "running":
+            return None
+        try:
+            with open(self._log_path(job["id"]), encoding="utf-8", errors="replace") as fh:
+                head = fh.read(65536)
+        except OSError:
+            return None
+        import archive_index
+        facts = archive_index.parse_backup_log(head)
+        dest = job["argv"][-1]
+        rate, n = archive_index.verify_rate(runs, dest)
+        out = {"phase": "copying", "archive_gib": facts["archive_gib"], "samples": n,
+               "rate_gib_min": round(rate * 60, 1) if rate else None}
+        if facts["verify_all_hms"]:
+            out["phase"] = "verifying"
+            out["verify_started"] = archive_index.clock_after(job["started"], facts["verify_all_hms"])
+            if rate and facts["archive_gib"]:
+                out["expected_s"] = facts["archive_gib"] / rate
+        return out
 
     def log_chunk(self, jid, offset, limit=262144):
         path = self._log_path(jid)
@@ -314,6 +344,7 @@ class JobManager:
     def start(self, kind, params, data):
         if kind not in TOOLS:
             raise JobError("Unknown job.")
+        argv, label, dry = self._argv(kind, params or {}, data)     # bad input is reported first
         with self.lock:
             busy = next((j for j in self.jobs.values() if j["status"] in ("running", "cancelling")), None)
         if busy:
@@ -322,7 +353,6 @@ class JobManager:
         if ext:
             raise JobError("%s is already running outside the dashboard (pid %d). Wait for it to finish."
                            % (ext[0]["name"], ext[0]["pid"]), 409)
-        argv, label, dry = self._argv(kind, params or {}, data)
         with self.lock:
             if any(j["status"] in ("running", "cancelling") for j in self.jobs.values()):
                 raise JobError("Another job just started. One job at a time.", 409)

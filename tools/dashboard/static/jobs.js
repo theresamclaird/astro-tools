@@ -74,13 +74,37 @@ function elapsed(j) {
   if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
 }
+/* A whole-backup check prints nothing until it ends; estimate its progress from how long earlier checks took. */
+function progressOf(j) {
+  const e = j.estimate;
+  if (!e || e.phase !== "verifying" || !e.expected_s) return null;
+  const done = Date.now() / 1000 - e.verify_started;
+  return { done, expected: e.expected_s, pct: Math.min(99, Math.max(0, Math.round(done / e.expected_s * 100))),
+    left: e.expected_s - done, over: done > e.expected_s * 1.15 };
+}
+const mins = (s) => s < 90 ? "about a minute" : `about ${Math.round(s / 60)} min`;
+function progressHTML(j) {
+  const e = j.estimate; if (!e) return "";
+  const dest = destName(j.argv[j.argv.length - 1]);
+  if (e.phase === "copying") return `<div class="secondary">Copying anything new to ${esc(dest)}; the check of every file starts next${e.archive_gib ? ` (${fmtInt(e.archive_gib)} GiB)` : ""}.</div>`;
+  const p = progressOf(j);
+  if (!p) return `<div class="secondary">${esc(dest)} is checksumming every file (${fmtInt(e.archive_gib)} GiB). It reports only at the end; there are no earlier full checks to estimate from.</div>`;
+  return `<div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap">
+      <b>Checking every file on ${esc(dest)}</b><span class="outcome-big" style="font-size:18px">~${p.pct}%</span>
+      <span class="secondary">${p.over ? `taking longer than the usual ${mins(p.expected)}` : `${mins(p.left)} left of ${mins(p.expected)}`}</span></div>
+    <div class="meter ${p.over ? "warn" : ""}" style="margin:8px 0" role="progressbar" aria-valuenow="${p.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Estimated progress"><span style="width:${p.pct}%"></span></div>
+    <div class="muted" style="font-size:12.5px">An estimate: ${fmtInt(e.archive_gib)} GiB at ${e.rate_gib_min} GiB/min, the median of the last ${e.samples} full check${e.samples === 1 ? "" : "s"} of ${esc(dest)}. ${esc(dest)} does the checksumming and sends nothing back until it finishes${p.over ? "; a slower run usually means it is busy with something else (a scrub, indexing)" : ""}.</div>`;
+}
 function renderJobPill() {
   const el = $("#job-pill"); if (!el) return;
   const j = runningJob();
   if (!j) { el.hidden = true; return; }
   el.hidden = false; el.href = `#/jobs/${encodeURIComponent(j.id)}`;
-  el.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(JOB_NAMES[j.kind])} · ${elapsed(j)}`;
+  const p = progressOf(j);
+  el.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(JOB_NAMES[j.kind])} · ${p ? `~${p.pct}% · ` : ""}${elapsed(j)}`;
   el.title = j.label;
+  const box = $("#job-progress");                       // the job's own page, if open
+  if (box && box.dataset.id === j.id) box.innerHTML = progressHTML(j);
 }
 setInterval(renderJobPill, 1000);
 
@@ -243,6 +267,7 @@ function renderJob(id) {
       <span class="spacer" style="flex:1"></span>
       ${live && j.status === "running" ? `<button class="btn danger" id="job-cancel">Stop</button>` : ""}</div>
     ${!live ? jobOutcomeHTML(j) : ""}
+    ${live && j.estimate ? `<div class="card" style="margin-bottom:16px"><div class="card-body" id="job-progress" data-id="${esc(j.id)}">${progressHTML(j)}</div></div>` : ""}
     <div class="card"><div class="card-head"><h2>Output</h2><span class="spacer"></span>
       <label class="check"><input type="checkbox" id="log-follow" checked> Follow</label>
       <a class="btn small" href="/api/jobs/${encodeURIComponent(j.id)}/log.txt" target="_blank">Full log</a></div>
