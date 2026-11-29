@@ -3,7 +3,7 @@
 
 const JOBS = { list: [], enabled: false, options: null, optSig: "", runningId: null, timer: null, viewer: null };
 const TOKEN = (document.querySelector('meta[name="astro-token"]') || {}).content || "";
-const JOB_NAMES = { ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };
+const JOB_NAMES = { fetch: "astro-fetch", ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };
 const MAX_LOG_LINES = 4000;
 
 async function apiPost(path, body) {
@@ -153,6 +153,11 @@ async function cancelJob(j) {
 
 /* Each action: what it runs, in words, for the confirmation. */
 const ACTIONS = {
+  fetchCheck: () => startJob("fetch", { dry_run: true }),
+  fetchRun: (n, gb) => startJob("fetch", {}, {
+    title: `Fetch ${fmtInt(n)} new file${n === 1 ? "" : "s"}?`, ok: "Fetch",
+    html: `<p>Copies ${fmtInt(n)} file${n === 1 ? "" : "s"} (${gb} GB) that are not archived yet into <span class="mono">incoming/</span>, checking each one against a checksum made at the source.</p>
+      <p class="muted">Nothing at the source is changed or deleted. Ingesting is the next, separate step.</p>` }),
   ingestCheck: (source) => startJob("ingest", { source, dry_run: true }),
   ingestRun: (source, n, gib) => startJob("ingest", { source }, {
     title: `Ingest ${fmtInt(n)} new file${n === 1 ? "" : "s"}?`, ok: "Ingest",
@@ -220,7 +225,14 @@ function renderJobs() {
   const anySource = o.incoming.files || o.seestar.length;
   const dests = o.destinations;
   const queued = o.queued;
+  const fs = o.fetch_sources || [];
   html += `<div class="run-grid">
+    ${fs.length ? `<div class="card"><div class="card-head"><h2>Fetch</h2></div><div class="card-body">
+      <p class="muted">Copy new Seestar files that are not archived yet into incoming/ from:</p>
+      ${fs.map((s) => `<div class="mono" style="word-break:break-all;margin-bottom:4px">${esc(s)}</div>`).join("")}
+      <div class="form-row">${actionBtn("Check for new files", () => ACTIONS.fetchCheck(), { primary: true })}</div>
+      <p class="muted small-print">The check copies nothing; its result page has the button that fetches.</p>
+    </div></div>` : ""}
     <div class="card"><div class="card-head"><h2>Ingest</h2></div><div class="card-body">
       <p class="muted">Check a Seestar export for new files, then archive them. Files already in the archive are skipped.</p>
       <div class="form-row">${sourceSelect("ing-src")}</div>
@@ -279,7 +291,18 @@ function jobOutcomeHTML(j) {
   const ok = j.status === "succeeded" || j.status === "finished";
   const rows = [];
   const src = (j.params && j.params.source) || "incoming";
-  if (j.kind === "ingest" && j.dry_run && ok && s.new_files != null) {
+  if (j.kind === "fetch" && ok && s.would_copy != null) {
+    rows.push(`<div class="outcome-big">${fmtInt(s.would_copy)} new file${s.would_copy === 1 ? "" : "s"} <small>(${s.would_gb} GB)</small></div>
+      <div class="secondary">not archived yet; the output lists them by target and night</div>
+      <div class="form-row">${actionBtn(`Fetch ${fmtInt(s.would_copy)} files`, () => ACTIONS.fetchRun(s.would_copy, s.would_gb), { primary: true })}</div>`);
+  } else if (j.kind === "fetch" && s.nothing_new) {
+    rows.push(`<p>${status("good", "Nothing new: every file at the source is archived or already fetched")}</p>
+      <p class="muted">No data last night, or it has not been downloaded in the Seestar app yet.</p>`);
+  } else if (j.kind === "fetch" && s.copied != null) {
+    rows.push(`<div class="outcome-big">Fetched and verified ${fmtInt(s.copied)} files <small>(${s.copied_gb} GB)</small></div>
+      ${s.failed_files ? `<p>${status("critical", "Some files failed")} Run the fetch again to retry them.</p>` : ""}
+      <div class="form-row">${actionBtn("Check what's new to ingest", () => ACTIONS.ingestCheck("incoming"), { primary: true })}</div>`);
+  } else if (j.kind === "ingest" && j.dry_run && ok && s.new_files != null) {
     rows.push(`<div class="outcome-big">${fmtInt(s.new_files)} new file${s.new_files === 1 ? "" : "s"} <small>(${s.new_gib} GiB)</small></div>
       <div class="secondary">${fmtInt(s.already)} already in the archive and skipped</div>`);
     if (s.conflicts) rows.push(`<p>${status("warning", "Some files conflict with different files of the same name in the archive")} They will not be copied; see CONFLICTS in the output.</p>`);
@@ -299,6 +322,7 @@ function jobOutcomeHTML(j) {
   } else if (j.kind === "nightly" && j.dry_run && ok) {
     rows.push(`<div class="form-row">${actionBtn("Run the nightly routine", () => ACTIONS.nightly(src, false, !!j.params.no_backup), { primary: true })}</div>`);
   }
+  if (j.kind === "fetch" && s.unreachable) rows.unshift(`<p>${status("critical", "Could not read the source")} Is the Mac awake and on the network, with Remote Login on? The output says what went wrong.</p>`);
   if (j.status === "failed") rows.unshift(`<p>${status("critical", `Exited with code ${j.exit_code}`)} The end of the output below says why.</p>`);
   if (j.status === "interrupted") rows.unshift(`<p>${status("warning", "The dashboard stopped while this was running, and the job ended before it came back.")} Its output below may be incomplete.</p>`);
   if (j.status === "finished") rows.push(`<p class="muted">This job outlived a dashboard restart, so its exit code is unknown; check the end of the output.</p>`);

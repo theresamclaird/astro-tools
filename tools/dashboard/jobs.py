@@ -6,6 +6,7 @@ output written to ~/.local/state/astro-tools/dashboard/jobs/<id>.log. A job
 keeps running if the dashboard stops; on the next start it is picked up again.
 
 Only these jobs exist, and every parameter is checked before anything runs:
+  fetch    astro-fetch [--dry-run]                (sources from ASTRO_FETCH)
   ingest   astro-ingest [SOURCE] --dry-run | --yes
   backup   astro-backup [--full] [DESTINATION]
   stack    astro-stack TARGET | --changed  [--dry-run]
@@ -23,6 +24,7 @@ import threading
 import time
 
 TOOLS = {   # kind -> (interpreter, script relative to the repo, name shown to the user)
+    "fetch": ("py", "tools/fetch.py", "astro-fetch"),
     "ingest": ("py", "tools/ingest.py", "astro-ingest"),
     "backup": ("bash", "tools/backup-to-nas.sh", "astro-backup"),
     "stack": ("bash", "tools/stack/astro-stack.sh", "astro-stack"),
@@ -96,6 +98,16 @@ def newest_change(path):
 def summarize(kind, mode, text):
     """A few facts from a finished job's output, for the page to act on."""
     s = {}
+    if kind == "fetch":
+        m = re.findall(r"Would copy (\d+) new file\(s\), ([\d.]+) GB", text)
+        if m:
+            s["would_copy"], s["would_gb"] = sum(int(a) for a, _ in m), round(sum(float(b) for _, b in m), 1)
+        m = re.findall(r"Fetched and verified (\d+) file\(s\), ([\d.]+) GB", text)
+        if m:
+            s["copied"], s["copied_gb"] = sum(int(a) for a, _ in m), round(sum(float(b) for _, b in m), 1)
+        s["nothing_new"] = "Nothing new at" in text and "Would copy" not in text and not s.get("copied")
+        s["failed_files"] = "FAILED (" in text
+        s["unreachable"] = "Could not read" in text
     if kind in ("ingest", "nightly"):
         m = re.search(r"New files to add: (\d+) \(([\d.]+) GiB\)\s+already in archive: (\d+)", text)
         if m:
@@ -115,8 +127,9 @@ def summarize(kind, mode, text):
 
 
 class JobManager:
-    def __init__(self, repo, archive, conf_path, state_dir, nas=None, on_finish=None):
+    def __init__(self, repo, archive, conf_path, state_dir, nas=None, on_finish=None, fetch_sources=()):
         self.repo, self.archive, self.conf_path, self.nas = repo, archive, conf_path, nas
+        self.fetch_sources = list(fetch_sources or [])
         self.dir = state_dir
         self.on_finish = on_finish
         self.lock = threading.Lock()
@@ -277,6 +290,7 @@ class JobManager:
             "incoming": {"path": inc, "files": inc_files, "newest_change": inc_newest,
                          "copying": inc_files > 0 and time.time() - inc_newest < RECENT_CHANGE_S},
             "seestar": seestar_mounts(),
+            "fetch_sources": self.fetch_sources,
             "destinations": dests,
             "targets": [t["id"] for t in data["targets"]],
             "queued": len(data["stack_queue"]),
@@ -290,7 +304,12 @@ class JobManager:
         interp, script, name = TOOLS[kind]
         args, label = [], name
         dry = bool(p.get("dry_run"))
-        if kind in ("ingest", "nightly"):
+        if kind == "fetch":
+            if not self.fetch_sources:
+                raise JobError("No fetch sources: set ASTRO_FETCH in ~/.config/astro-tools/config.")
+            if dry:
+                args.append("--dry-run")
+        elif kind in ("ingest", "nightly"):
             src = p.get("source", "incoming")
             if src == "incoming":
                 inc = os.path.join(self.archive, "incoming")
