@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
 """astro-dashboard: a local web dashboard for the astro archive.
 
-    astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open]
+    astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open] [--read-only]
 
 Serves http://127.0.0.1:8765/ with what the archive holds: targets, hours per
 site, nights, processed images (with side-by-side comparison) and backup state.
 Everything is read live from the folders, so it is current right after
-astro-ingest or astro-backup. The archive is only read, never written.
+astro-ingest or astro-backup. The dashboard itself never writes to the archive.
+
+It can also run astro-ingest, astro-backup, astro-stack and astro-nightly
+(one at a time, with a live log), unless --read-only is given. Those requests
+need a token that only the dashboard's own page has, and the server answers
+only to the address it listens on, so other web pages cannot start them.
 
 Previews of TIFF and FITS files are made on first view and kept in
-~/.cache/astro-tools/dashboard/ (safe to delete at any time).
+~/.cache/astro-tools/dashboard/ (safe to delete at any time). Job logs are
+kept in ~/.local/state/astro-tools/dashboard/jobs/.
 
-Listens on 127.0.0.1 only unless --host is given: there is no login.
+Listens on 127.0.0.1 only unless --host is given: there is no login. On any
+other address the commands are switched off unless --allow-remote-actions.
 """
 import argparse
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
+import re
+import secrets
 import sys
 import threading
 import time
@@ -26,15 +36,21 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import archive_index  # noqa: E402
+import jobs           # noqa: E402
 import previews       # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
                      "astro-tools", "dashboard")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                         "astro-tools", "dashboard", "jobs")
+CONFIG = os.path.expanduser("~/.config/astro-tools/config")
 SCAN_TTL = 10.0          # seconds a scan is reused before the folders are read again
 RENDER_SLOTS = threading.BoundedSemaphore(2)   # large TIFF/FITS reads: keep the disk from thrashing
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
 class State:
@@ -43,6 +59,10 @@ class State:
         self.lock = threading.Lock()
         self.data, self.body, self.at = None, None, 0.0
         self.render_locks = {}
+        self.jobs = None
+        self.actions = False
+        self.token = secrets.token_urlsafe(32)
+        self.hosts = set()
 
     def snapshot(self, force=False):
         with self.lock:
@@ -51,6 +71,14 @@ class State:
                 self.body = json.dumps(self.data, separators=(",", ":")).encode()
                 self.at = time.time()
             return self.body
+
+    def current(self):
+        self.snapshot()
+        return self.data
+
+    def invalidate(self, *_):
+        with self.lock:
+            self.at = 0.0
 
     def lock_for(self, key):
         with self.lock:
@@ -81,22 +109,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def send_json(self, code, obj):
+        self.send(code, json.dumps(obj, separators=(",", ":")).encode(), "application/json",
+                  {"Cache-Control": "no-store"})
+
+    def host_ok(self):
+        """Answer only to the address we listen on (stops DNS-rebinding pages from reading or acting)."""
+        return (self.headers.get("Host") or "").lower() in self.state.hosts
+
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
+        if not self.host_ok():
+            return self.send(421, b"wrong host")
         url = urllib.parse.urlsplit(self.path)
         q = urllib.parse.parse_qs(url.query)
         path = url.path
         try:
             if path == "/" or path == "/index.html":
-                return self.static("index.html")
+                return self.index()
             if path.startswith("/static/"):
                 return self.static(path[len("/static/"):])
             if path == "/api/archive":
@@ -106,11 +146,68 @@ class Handler(BaseHTTPRequestHandler):
                 return self.image(q.get("path", [""])[0], q.get("w", ["640"])[0])
             if path == "/api/file":
                 return self.file(q.get("path", [""])[0])
+            if path == "/api/jobs":
+                return self.send_json(200, {"enabled": self.state.actions, "jobs": self.state.jobs.list()})
+            if path == "/api/jobs/options":
+                opts = self.state.jobs.options(self.state.current())
+                opts["enabled"] = self.state.actions
+                return self.send_json(200, opts)
+            m = re.match(r"^/api/jobs/([\w-]+)(/log|/log\.txt)?$", path)
+            if m:
+                jid, sub = m.groups()
+                if sub == "/log":
+                    return self.send_json(200, self.state.jobs.log_chunk(jid, q.get("offset", ["0"])[0]))
+                if sub == "/log.txt":
+                    p = self.state.jobs._log_path(jid)
+                    if not self.state.jobs.get(jid) or not os.path.isfile(p):
+                        return self.send(404, b"not found")
+                    with open(p, "rb") as fh:
+                        return self.send(200, fh.read(), "text/plain; charset=utf-8", {"Cache-Control": "no-store"})
+                job = self.state.jobs.get(jid)
+                return self.send_json(200, job) if job else self.send(404, b"not found")
             return self.send(404, b"not found")
+        except jobs.JobError as ex:
+            self.send_json(ex.status, {"error": str(ex)})
         except BrokenPipeError:
             pass
         except Exception as ex:  # keep the server up; report the error to the page
             self.send(500, ("error: %s" % ex).encode())
+
+    def do_POST(self):
+        """Start or cancel a job. Needs: our Host, our Origin (if sent), JSON, and the page's token."""
+        if not self.host_ok():
+            return self.send(421, b"wrong host")
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlsplit(origin).netloc.lower() not in self.state.hosts:
+            return self.send_json(403, {"error": "request from another site"})
+        if not hmac.compare_digest(self.headers.get("X-Astro-Token", ""), self.state.token):
+            return self.send_json(403, {"error": "missing or stale token: reload the page"})
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self.send_json(415, {"error": "JSON only"})
+        if not self.state.actions:
+            return self.send_json(403, {"error": "commands are switched off (--read-only)"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/jobs":
+                job = self.state.jobs.start(str(body.get("kind", "")), body.get("params") or {}, self.state.current())
+                return self.send_json(201, job)
+            m = re.match(r"^/api/jobs/([\w-]+)/cancel$", path)
+            if m:
+                return self.send_json(200, self.state.jobs.cancel(m.group(1)))
+            return self.send(404, b"not found")
+        except jobs.JobError as ex:
+            self.send_json(ex.status, {"error": str(ex)})
+        except (ValueError, AttributeError):
+            self.send_json(400, {"error": "bad request"})
+        except Exception as ex:
+            self.send_json(500, {"error": str(ex)})
+
+    def index(self):
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
+            html = fh.read().replace('content="__ASTRO_TOKEN__"', 'content="%s"' % self.state.token)
+        self.send(200, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def static(self, rel):
         full = os.path.realpath(os.path.join(STATIC, rel))
@@ -163,9 +260,8 @@ class Handler(BaseHTTPRequestHandler):
 def read_config():
     """ASTRO_* settings: the environment wins, then ~/.config/astro-tools/config."""
     conf = {}
-    path = os.path.expanduser("~/.config/astro-tools/config")
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8") as fh:
+    if os.path.isfile(CONFIG):
+        with open(CONFIG, encoding="utf-8") as fh:
             lines = fh.readlines()
         for line in lines:
             line = line.strip()
@@ -178,6 +274,15 @@ def read_config():
     return conf
 
 
+def make_state(archive, work, nas, host, port, actions):
+    st = State(archive, work, nas)
+    st.actions = actions
+    names = set(LOOPBACK) | {host}
+    st.hosts = {("[%s]:%d" if ":" in h else "%s:%d") % (h, port) for h in names}
+    st.jobs = jobs.JobManager(REPO, archive, CONFIG, STATE_DIR, nas=nas, on_finish=st.invalidate)
+    return st
+
+
 def main(argv=None):
     conf = read_config()
     ap = argparse.ArgumentParser(description="Local web dashboard for the astro archive.")
@@ -186,17 +291,24 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1",
                     help="address to listen on (default 127.0.0.1; anything else exposes the archive without a login)")
     ap.add_argument("--open", action="store_true", help="open the dashboard in the browser")
+    ap.add_argument("--read-only", action="store_true", help="switch off running the astro-tools commands")
+    ap.add_argument("--allow-remote-actions", action="store_true",
+                    help="allow running commands when listening on a non-loopback --host")
     a = ap.parse_args(argv)
     if not a.archive or not os.path.isdir(os.path.join(a.archive, "Targets")):
         sys.exit("Archive not found at %s (no Targets/ folder). Set ASTRO_ARCHIVE or use --archive." % a.archive)
-    Handler.state = State(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"))
+    local = a.host in LOOPBACK
+    actions = not a.read_only and (local or a.allow_remote_actions)
+    Handler.state = make_state(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"), a.host, a.port, actions)
     Handler.state.snapshot()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     httpd.daemon_threads = True
     url = "http://%s:%d/" % ("127.0.0.1" if a.host in ("0.0.0.0", "") else a.host, a.port)
-    print("astro-dashboard: %s  (archive %s; Ctrl-C to stop)" % (url, a.archive), flush=True)
-    if a.host not in ("127.0.0.1", "localhost", "::1"):
-        print("  warning: listening on %s - anyone who can reach this machine can browse the archive" % a.host)
+    print("astro-dashboard: %s  (archive %s; commands %s; Ctrl-C to stop)"
+          % (url, a.archive, "on" if actions else "off"), flush=True)
+    if not local:
+        print("  warning: listening on %s - anyone who can reach this machine can browse the archive" % a.host,
+              flush=True)
     if a.open:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

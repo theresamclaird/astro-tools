@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="astro-token" content="__ASTRO_TOKEN__">
   <title>Astro archive</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='5' fill='%233987e5'/%3E%3Cellipse cx='12' cy='12' rx='11' ry='4' fill='none' stroke='%23d95926' stroke-width='1.6' transform='rotate(-25 12 12)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
@@ -21,7 +22,9 @@
       <a href="#/" data-nav="overview">Overview</a>
       <a href="#/sessions" data-nav="sessions">Sessions</a>
       <a href="#/backups" data-nav="backups">Backups &amp; pipeline</a>
+      <a href="#/jobs" data-nav="jobs">Jobs</a>
     </nav>
+    <a class="job-pill" id="job-pill" hidden></a>
     <span class="spacer"></span>
     <div class="seg" id="site-filter" role="group" aria-label="Site"></div>
     <span class="scanned" id="scanned" aria-live="polite"></span>
@@ -36,6 +39,7 @@
   </header>
   <main id="app"><div class="empty">Reading the archive…</div></main>
   <div class="tooltip" id="tooltip" role="status"></div>
+  <script src="/static/jobs.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
