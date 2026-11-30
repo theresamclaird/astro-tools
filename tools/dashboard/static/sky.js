@@ -5,11 +5,34 @@ const SKY = { data: null, date: null, loading: false, error: null,
   picked: JSON.parse(localStorage.getItem("astro.skyTargets") || "null") };
 const TARGET_SLOTS = [3, 4, 5, 6, 7];      // categorical slots after the two site colours, in validated order
 
+/* Planner settings live in this browser: plan (priority order), type overrides, LP factor, threshold, site SQM. */
+const PLANNER = Object.assign({ plan: null, types: {}, lp: null, threshold: null, sqm: {} },
+  JSON.parse(localStorage.getItem("astro.planner") || "{}"));
+const savePlanner = () => localStorage.setItem("astro.planner", JSON.stringify(PLANNER));
+function recentTargets(n) {
+  if (!S.data) return [];
+  const since = isoDay(addDays(new Date(), -60)), recent = {};
+  for (const t of S.data.targets) for (const x of t.sessions) if (x.night >= since) recent[t.id] = (recent[t.id] || 0) + x.seconds;
+  return Object.keys(recent).sort((a, b) => recent[b] - recent[a]).slice(0, n);
+}
+const planIds = () => PLANNER.plan || recentTargets(6);
+function skyQuery(date) {
+  const q = new URLSearchParams();
+  if (date) q.set("date", date);
+  q.set("plan", planIds().join(","));
+  const types = Object.entries(PLANNER.types).map(([k, v]) => `${k}:${v}`).join(",");
+  if (types) q.set("types", types);
+  if (PLANNER.lp != null) q.set("lp", PLANNER.lp);
+  if (PLANNER.threshold != null) q.set("threshold", PLANNER.threshold);
+  for (const [k, v] of Object.entries(PLANNER.sqm)) if (v) q.set(`sqm.${k}`, v);
+  return q.toString();
+}
+
 async function loadSky(date) {
   if (SKY.loading) return;
   SKY.loading = true;
   try {
-    const r = await fetch("/api/sky" + (date ? `?date=${encodeURIComponent(date)}` : ""), { cache: "no-store" });
+    const r = await fetch("/api/sky?" + skyQuery(date), { cache: "no-store" });
     if (!r.ok) throw new Error(`${r.status}`);
     SKY.data = await r.json();
     SKY.date = date || null;
@@ -75,6 +98,7 @@ function renderSky() {
   <div class="page-head"><div><h1>Sky</h1>
     <div class="sub">Dark means the Sun below ${Math.abs(SKY.data.dark_sun)}° and the Moon below the horizon. Times are local to each site. ${phases}</div></div></div>
   <div class="tiles sky-tonight">${sites.map(tonightCard).join("")}</div>
+  ${sites.map(planCardHTML).join("")}
   ${sites.map((s) => `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Next ${s.nights.length} nights · ${esc(s.name)}</h2>
       <span class="spacer"></span><div class="legend">
         <span class="key"><span class="swatch" style="background:${siteColor(s.tag)}"></span>Dark, no Moon</span>
@@ -84,13 +108,65 @@ function renderSky() {
     <div class="card-body"><div class="chart" id="nights-${esc(siteKey(s.tag))}" data-site="${esc(s.tag)}"></div>
       <div id="nights-tbl-${esc(siteKey(s.tag))}" hidden>${skyNightsTableHTML(s)}</div></div></div>`).join("")}
   <div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Targets · night of ${fmtDay(sel)}</h2>
-      <span class="muted" style="font-size:12.5px">hours: dark, no Moon, target above ${SKY.data.good_alt}° · tick up to ${TARGET_SLOTS.length} to chart</span>
+      <span class="muted" style="font-size:12.5px">best first, by equivalent dark hours above ${SKY.data.good_alt}° · tick up to ${TARGET_SLOTS.length} to chart · click a type to switch it</span>
       <span class="spacer"></span>${sel !== sites[0].tonight ? `<button class="btn small" id="sky-tonight">Back to tonight</button>` : ""}</div>
     <div class="card-body">${targetsTableHTML(sites, sel)}</div></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(520px,1fr))">${sites.map((s) => `
     <div class="card"><div class="card-head"><h2>Altitude · ${esc(s.name)} · ${fmtDay(s.curves_date)}</h2><span class="spacer"></span>
       ${legendKeys(pickedTargets().map((id) => ({ label: skyTarget(id).label, color: targetColor(id) })).concat([{ label: "Moon", color: "var(--axis-muted)", line: true }]))}</div>
-      <div class="card-body"><div class="chart" id="alt-${esc(siteKey(s.tag))}" data-site="${esc(s.tag)}"></div></div></div>`).join("")}</div>`;
+      <div class="card-body"><div class="chart" id="alt-${esc(siteKey(s.tag))}" data-site="${esc(s.tag)}"></div></div></div>`).join("")}</div>
+  ${plannerSettingsHTML(sites)}`;
+}
+
+/* ---------- planner ---------- */
+const typeBadge = (t) => `<span class="type-badge ${t === "lp" ? "lp" : "bb"}">${t === "lp" ? "LP" : "Broadband"}</span>`;
+const planPart = (x) => x ? `<b>${esc(skyTarget(x.id).label)}</b> ${typeBadge(x.type)}<div class="muted nowrap" style="font-size:12px">${hm(x.start)} – ${hm(x.end)} · ${x.eq_hours.toFixed(1)} eq h</div>` : `<span class="muted">–</span>`;
+
+function planCardHTML(s) {
+  const nights = s.nights.filter((n) => n.plan);
+  if (!nights.length) return "";
+  const sel = SKY.date || s.tonight;
+  return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Suggested plan · ${esc(s.name)}</h2>
+      <span class="muted" style="font-size:12.5px">primary: your highest-ranked broadband target at ${Math.round(SKY.data.planner.threshold * 100)}%+ of its moonless value, else your highest-ranked LP target</span>
+      <span class="spacer"></span>${nights.length > 10 ? `<button class="link-btn" data-planmore="${esc(siteKey(s.tag))}">Show all nights</button>` : ""}</div>
+    <div class="card-body"><div class="table-wrap"><table class="plan-table"><thead><tr><th>Night</th><th>Moon</th><th>Primary</th><th>Then</th><th>Why</th></tr></thead><tbody>${
+      nights.map((n, i) => { const p = n.plan;
+        const change = i > 0 && nights[i - 1].plan.primary && p.primary && nights[i - 1].plan.primary.type !== p.primary.type;
+        return `<tr class="${i >= 10 ? `plan-more-${esc(siteKey(s.tag))}` : ""} ${n.date === sel ? "sel" : ""} ${change ? "switch" : ""}" ${i >= 10 ? "hidden" : ""}>
+          <td class="nowrap"><button class="link-btn" data-skynight="${n.date}">${fmtDay(n.date)}</button></td>
+          <td class="nowrap">${moonIcon(n.moon.illumination, n.moon.waxing, 16)} ${Math.round(n.moon.illumination * 100)}%</td>
+          <td>${planPart(p.primary)}</td><td>${planPart(p.secondary)}</td>
+          <td class="secondary" style="font-size:12.5px">${change ? "<b>Switch:</b> " : ""}${esc(p.why)}</td></tr>`; }).join("")}</tbody></table></div></div></div>`;
+}
+
+function plannerSettingsHTML(sites) {
+  const P = SKY.data.planner, plan = planIds();
+  const others = SKY.data.targets.filter((t) => !plan.includes(t.id));
+  return `<div class="card" style="margin-top:16px"><div class="card-head"><h2>Planner settings</h2>
+      <span class="muted" style="font-size:12.5px">kept in this browser</span><span class="spacer"></span>
+      <button class="btn small" id="pl-reset">Reset to defaults</button></div>
+    <div class="card-body planner-settings">
+      <div><h3>Your targets, in priority order</h3>
+        <ol class="plan-list">${plan.map((id, i) => { const t = skyTarget(id); return `<li>
+          <span class="rank">${i + 1}</span><b>${esc(t.label)}</b> <span class="muted">${esc(t.common)}</span>
+          <button class="type-badge ${t.type === "lp" ? "lp" : "bb"}" data-pltype="${esc(id)}" title="Click to switch. From your sessions: ${t.inferred === "lp" ? "LP" : "broadband"}">${t.type === "lp" ? "LP" : "Broadband"}${PLANNER.types[id] ? " *" : ""}</button>
+          <span class="spacer"></span>
+          <button class="icon-btn" data-plmove="${esc(id)}:-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(t.label)} up">↑</button>
+          <button class="icon-btn" data-plmove="${esc(id)}:1" ${i === plan.length - 1 ? "disabled" : ""} aria-label="Move ${esc(t.label)} down">↓</button>
+          <button class="icon-btn" data-plremove="${esc(id)}" aria-label="Remove ${esc(t.label)}">✕</button></li>`; }).join("")}</ol>
+        <div class="form-row"><select id="pl-add" aria-label="Add a target"><option value="">Add a target…</option>${others.map((t) =>
+          `<option value="${esc(t.id)}">${esc(t.label)} ${esc(t.common)}</option>`).join("")}</select></div>
+        <p class="muted small-print">Type: Broadband (galaxies, star clusters; IR-cut) is hurt by moonlight; LP (emission nebulae through the dual-band filter) much less. Taken from the filters you used, * where you changed it.</p></div>
+      <div><h3>Model</h3>
+        <label class="field">Broadband leads at <input type="number" id="pl-thr" min="50" max="100" step="5" value="${Math.round(P.threshold * 100)}"> % of its moonless value</label>
+        <label class="field">LP filter lets through <input type="number" id="pl-lp" min="0" max="100" step="1" value="${Math.round(P.lp * 100)}"> % of the moonlight (relative to the dark sky)</label>
+        <h3 style="margin-top:14px">Site darkness (SQM, mag/arcsec²)</h3>
+        ${sites.map((s) => `<label class="field">${siteDot(s.tag)} ${esc(s.name)} <input type="number" data-plsqm="${esc(s.tag || "home")}" min="15" max="22.5" step="0.1" value="${s.sqm}">
+          <span class="muted">${s.sqm_file ? `site file: ${s.sqm_file}` : "not in site-names.tsv"}</span></label>`).join("")}
+        <p class="muted small-print">22 is a pristine dark site, 21 rural, 19–20 suburban, 18 or less city. A darker site makes the Moon matter more.</p>
+        <h3 style="margin-top:14px">How it works</h3>
+        <p class="muted small-print">Moonlit sky brightness follows Krisciunas &amp; Schaefer (1991): Moon phase, its altitude, its distance from the target and the target's altitude. Each 5 minutes a target spends above ${SKY.data.good_alt}° in astronomical dark counts as dark-sky / (dark-sky + moonlight) of 5 dark minutes: equivalent dark hours, where an hour under a sky twice as bright is worth half an hour.</p></div>
+    </div></div>`;
 }
 
 function legendKeys(items) {
@@ -111,7 +187,8 @@ function tonightCard(s) {
       <dt>Dark, no Moon</dt><dd>${win}</dd>
       <dt>Astronomical dark</dt><dd>${hm(n.dusk)} – ${hm(n.dawn)} <span class="muted">(${n.dark_hours.toFixed(1)} h)</span></dd>
       <dt>Sun</dt><dd>sets ${hm(n.sunset)}, rises ${hm(n.sunrise)}</dd>
-      <dt>Moon</dt><dd>${ev || "–"}</dd></dl></div>`;
+      <dt>Moon</dt><dd>${ev || "–"}</dd>
+      ${n.plan && n.plan.primary ? `<dt>Suggested</dt><dd>${planPart(n.plan.primary)}${n.plan.secondary ? `<div style="margin-top:4px">then ${planPart(n.plan.secondary)}</div>` : ""}</dd>` : ""}</dl></div>`;
 }
 
 function skyNightsTableHTML(s) {
@@ -128,21 +205,22 @@ function targetsTableHTML(sites, sel) {
   });
   const picked = pickedTargets();
   const rows = SKY.data.targets.slice().sort((a, b) =>
-    Math.max(...per.map((p) => p.by[b.id].hours_moonless)) - Math.max(...per.map((p) => p.by[a.id].hours_moonless)));
-  const maxH = Math.max(0.1, ...per.map((p) => p.n.moonless_hours));
-  return `<div class="table-wrap"><table class="sky-targets"><thead><tr><th>Chart</th><th>Target</th>${per.map((p) =>
-    `<th class="r" colspan="1">${siteDot(p.s.tag)} Meridian</th><th class="r">Peak</th><th>Hours</th><th class="r">Moon</th>`).join("")}</tr></thead><tbody>${
+    Math.max(...per.map((p) => p.by[b.id].eq)) - Math.max(...per.map((p) => p.by[a.id].eq)));
+  const maxH = Math.max(0.1, ...per.map((p) => p.n.dark_hours));
+  return `<div class="table-wrap"><table class="sky-targets"><thead><tr><th>Chart</th><th>Target</th><th>Type</th>${per.map((p) =>
+    `<th class="r" colspan="1">${siteDot(p.s.tag)} Meridian</th><th class="r">Peak</th><th title="Equivalent dark hours: moonlit time counted at its worth">Equiv. dark h</th><th class="r">Moon</th>`).join("")}</tr></thead><tbody>${
     rows.map((t) => `<tr><td><input type="checkbox" data-skypick="${esc(t.id)}" ${picked.includes(t.id) ? "checked" : ""}
         ${!picked.includes(t.id) && picked.length >= TARGET_SLOTS.length ? "disabled" : ""} aria-label="Chart ${esc(t.label)}">
         ${picked.includes(t.id) ? `<span class="swatch" style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${targetColor(t.id)};vertical-align:middle;margin-left:4px"></span>` : ""}</td>
       <td class="nowrap"><a href="#/target/${encodeURIComponent(t.id)}"><b>${esc(t.label)}</b></a> <span class="muted">${esc(t.common)}</span></td>
-      ${per.map((p) => { const x = p.by[t.id]; const h = x.hours_moonless;
+      <td><button class="type-badge ${t.type === "lp" ? "lp" : "bb"}" data-pltype="${esc(t.id)}" title="Click to switch">${t.type === "lp" ? "LP" : "Broadband"}</button></td>
+      ${per.map((p) => { const x = p.by[t.id]; const h = x.eq;
         return `<td class="r nowrap">${x.transit ? hm(x.transit) : "<span class='muted'>day</span>"}</td>
         <td class="r">${x.transit_alt.toFixed(0)}°</td>
-        <td style="min-width:120px"><div style="display:flex;align-items:center;gap:6px"><span class="num" style="width:30px;text-align:right">${h.toFixed(1)}</span>
+        <td style="min-width:130px" title="${x.hours_dark.toFixed(1)} h above ${SKY.data.good_alt}° in the dark, ${x.hours_moonless.toFixed(1)} h of it with no Moon; ${Math.round(x.quality * 100)}% of its moonless value"><div style="display:flex;align-items:center;gap:6px"><span class="num" style="width:30px;text-align:right">${h.toFixed(1)}</span>
           <div class="segbar" style="flex:1"><span style="width:${(h / maxH * 100).toFixed(1)}%;background:${siteColor(p.s.tag)}"></span></div></div></td>
         <td class="r nowrap ${x.moon_sep < 30 && p.n.moon.illumination > 0.5 ? "" : "muted"}">${x.moon_sep.toFixed(0)}°</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>
-    <p class="muted" style="font-size:12.5px;margin-bottom:0">Meridian: when the target is highest (local time); Peak: its altitude then. Moon: distance from the Moon at midnight${per.some((p) => p.n.moon.illumination > 0.5) ? "; under 30° from a bright Moon is shown darker" : ""}.</p>`;
+    <p class="muted" style="font-size:12.5px;margin-bottom:0">Equiv. dark h: time above ${SKY.data.good_alt}° in astronomical dark, each moment weighted by how much the Moon brightens the sky behind the target (through the LP filter for LP targets): an hour under a sky twice as bright counts as half. Meridian: when the target is highest (local time); Peak: its altitude then. Moon: distance from the Moon at midnight${per.some((p) => p.n.moon.illumination > 0.5) ? "; under 30° from a bright Moon is shown darker" : ""}.</p>`;
 }
 
 /* ---------- charts ---------- */
@@ -251,6 +329,27 @@ function bindSky() {
     render();
   }));
   const back = $("#sky-tonight"); if (back) back.addEventListener("click", () => loadSky(null));
+  const reload = () => { savePlanner(); loadSky(SKY.date); };
+  $$("[data-skynight]").forEach((b) => b.addEventListener("click", () => loadSky(b.dataset.skynight)));
+  $$("[data-pltype]").forEach((b) => b.addEventListener("click", () => {
+    const id = b.dataset.pltype, t = skyTarget(id), next = t.type === "lp" ? "broadband" : "lp";
+    if (next === t.inferred) delete PLANNER.types[id]; else PLANNER.types[id] = next;
+    reload();
+  }));
+  $$("[data-plmove]").forEach((b) => b.addEventListener("click", () => {
+    const [id, d] = b.dataset.plmove.split(":"); const p = planIds().slice(); const i = p.indexOf(id), j = i + +d;
+    if (j < 0 || j >= p.length) return; [p[i], p[j]] = [p[j], p[i]]; PLANNER.plan = p; reload();
+  }));
+  $$("[data-plremove]").forEach((b) => b.addEventListener("click", () => { PLANNER.plan = planIds().filter((x) => x !== b.dataset.plremove); reload(); }));
+  const add = $("#pl-add"); if (add) add.addEventListener("change", () => { if (add.value) { PLANNER.plan = [...planIds(), add.value]; reload(); } });
+  const thr = $("#pl-thr"); if (thr) thr.addEventListener("change", () => { PLANNER.threshold = Math.min(1, Math.max(0.5, +thr.value / 100)); reload(); });
+  const lp = $("#pl-lp"); if (lp) lp.addEventListener("change", () => { PLANNER.lp = Math.min(1, Math.max(0, +lp.value / 100)); reload(); });
+  $$("[data-plsqm]").forEach((inp) => inp.addEventListener("change", () => { PLANNER.sqm[inp.dataset.plsqm] = +inp.value || null; reload(); }));
+  const reset = $("#pl-reset"); if (reset) reset.addEventListener("click", () => {
+    PLANNER.plan = null; PLANNER.types = {}; PLANNER.lp = null; PLANNER.threshold = null; PLANNER.sqm = {}; reload(); });
+  $$("[data-planmore]").forEach((b) => b.addEventListener("click", () => {
+    const rows = $$(`.plan-more-${CSS.escape(b.dataset.planmore)}`); const show = rows.length && rows[0].hidden;
+    rows.forEach((r) => { r.hidden = !show; }); b.textContent = show ? "Show fewer" : "Show all nights"; }));
 }
 
 /* For the Overview: a compact tonight summary. */

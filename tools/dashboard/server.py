@@ -111,9 +111,15 @@ class State:
         self.snapshot()
         return self.data
 
-    def sky(self, date, days):
-        """Night planning for every site with coordinates: the next nights, and one night's altitude curves."""
+    def sky(self, q):
+        """Night planning for every site with coordinates: the next nights, a plan, and one night's altitude curves.
+
+        Query: date, days, plan=id,id,... (priority order), types=id:lp,id:broadband, lp (moonlight factor),
+        threshold (0..1), sqm.<tag> (site darkness; 'home' for the untagged site)."""
         import datetime
+        one = lambda k, d="": (q.get(k) or [d])[0]
+        num = lambda k, d, lo, hi: min(hi, max(lo, float(one(k)))) if one(k) else d
+        date, days = one("date"), one("days", "30")
         data = self.current()
         key = tuple(t["id"] for t in data["targets"])
         if getattr(self, "_coords_key", None) != key:
@@ -126,18 +132,50 @@ class State:
         except ValueError:
             sel = None
         n = max(1, min(90, int(days) if str(days).isdigit() else 30))
-        out = {"targets": self._coords, "sites": [], "phases": [],
-               "good_alt": sky.GOOD_ALT, "dark_sun": sky.DARK_SUN}
+        try:
+            lp = num("lp", sky.LP_MOON, 0.0, 1.0)
+            threshold = num("threshold", sky.SWITCH, 0.0, 1.0)
+        except ValueError:
+            lp, threshold = sky.LP_MOON, sky.SWITCH
+        known = {t["id"] for t in self._coords}
+        inferred = self.target_types(data)
+        types = dict(inferred)
+        for pair in one("types").split(","):
+            k, _, v = pair.partition(":")
+            if k in known and v in ("lp", "broadband"):
+                types[k] = v
+        plan = [i for i in one("plan").split(",") if i in known]
+        out = {"targets": [dict(t, type=types.get(t["id"], "broadband"), inferred=inferred.get(t["id"], "broadband"))
+                           for t in self._coords], "sites": [], "phases": [],
+               "good_alt": sky.GOOD_ALT, "dark_sun": sky.DARK_SUN,
+               "planner": {"plan": plan, "lp": lp, "threshold": threshold, "default_sqm": sky.DEFAULT_SQM}}
         for s in sites:
             local_today = datetime.datetime.now(sky.ZoneInfo(s["tz"]))
             start = (local_today - datetime.timedelta(hours=12)).date()     # before noon: still last night
-            nights = [sky.night(s, start + datetime.timedelta(days=i), self._coords) for i in range(n)]
+            try:
+                sqm = num("sqm." + (s["tag"] or "home"), None, 15.0, 22.5)
+            except ValueError:
+                sqm = None
+            sqm = sqm or s.get("sqm") or sky.DEFAULT_SQM
+            nights = [sky.night(s, start + datetime.timedelta(days=i), self._coords, sqm=sqm, lp_moon=lp,
+                                plan_ids=plan, types=types, threshold=threshold) for i in range(n)]
             pick = sel or start
             out["sites"].append({"tag": s["tag"], "name": s["name"], "tz": s["tz"], "lat": s["lat"], "lon": s["lon"],
+                                 "sqm": sqm, "sqm_file": s.get("sqm"),
                                  "tonight": start.isoformat(), "nights": nights,
                                  "curves": sky.curves(s, pick, self._coords), "curves_date": pick.isoformat()})
         start_utc = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
         out["phases"] = [{"time": t.isoformat(), "name": nm} for t, nm in sky.principal_phases(start_utc, n + 2)]
+        return out
+
+    @staticmethod
+    def target_types(data):
+        """'lp' for targets shot mostly through the LP filter, else 'broadband' (from the sessions' filters)."""
+        out = {}
+        for t in data["targets"]:
+            lp = sum(s["seconds"] for s in t["sessions"] if s["filter"].upper() == "LP")
+            total = sum(s["seconds"] for s in t["sessions"])
+            out[t["id"]] = "lp" if total and lp / total >= 0.5 else "broadband"
         return out
 
     def invalidate(self, *_):
@@ -217,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
                         j["estimate"] = self.state.jobs.estimate(j, self.state.current()["backups"]["runs"])
                 return self.send_json(200, {"enabled": self.state.actions, "jobs": lst})
             if path == "/api/sky":
-                return self.send_json(200, self.state.sky(q.get("date", [""])[0], q.get("days", ["30"])[0]))
+                return self.send_json(200, self.state.sky(q))
             if path == "/api/jobs/options":
                 opts = self.state.jobs.options(self.state.current())
                 opts["enabled"] = self.state.actions

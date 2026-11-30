@@ -87,8 +87,8 @@ def load_sites(archive):
                 sites[tag] = {"lat": float(f[1]), "lon": float(f[2])}
             except ValueError:
                 continue
-    names, zones = {}, {}
-    path = os.path.join(archive, "_tools", "site-names.tsv")      # tag<TAB>name[<TAB>time zone]
+    names, zones, sqms = {}, {}, {}
+    path = os.path.join(archive, "_tools", "site-names.tsv")      # tag<TAB>name[<TAB>time zone[<TAB>SQM]]
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as fh:
             lines = fh.readlines()
@@ -100,11 +100,17 @@ def load_sites(archive):
             names[key] = f[1].strip()
             if len(f) > 2 and f[2].strip():
                 zones[key] = f[2].strip()
+            if len(f) > 3 and f[3].strip():
+                try:
+                    sqms[key] = float(f[3])
+                except ValueError:
+                    pass
     sites.setdefault("", {"lat": None, "lon": None})
     for tag, s in sites.items():
         s["tag"] = tag
         s["name"] = names.get(tag) or ("Home" if tag == "" else tag)
         s["tz"] = zones.get(tag) or local_zone()
+        s["sqm"] = sqms.get(tag)                                    # natural sky brightness, mag/arcsec^2
     return sites
 
 

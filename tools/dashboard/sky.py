@@ -158,23 +158,128 @@ def _intersect(a, b):
     return sorted(out)
 
 
-def night(site, date, targets):
-    """One night (evening date) at a site: Sun, Moon, dark windows, and each target's visibility."""
+# ---- moonlight and the planner ----
+DEFAULT_SQM = 21.0          # natural dark-sky brightness (mag/arcsec^2) when a site gives none
+LP_MOON = 0.15              # how much the LP (dual-band) filter cuts moonlight relative to the dark-sky background
+SWITCH = 0.80               # a broadband target leads the night when it gets this share of its moonless value
+EXTINCTION = 0.172          # V-band extinction (mag/airmass) at a good site
+WORTH = 0.5                 # a moment counts towards a target's window when it is at least this efficient
+MIN_EQ = 0.5                # equivalent hours a target needs to be suggested at all
+
+
+def _airmass(z):
+    return (1 - 0.96 * math.sin(z * D2R) ** 2) ** -0.5
+
+
+def moon_sky(alpha, rho, zm, z, k=EXTINCTION):
+    """Moonlit sky brightness (nanoLamberts) at zenith distance z, Krisciunas & Schaefer (1991).
+
+    alpha: Moon phase angle (0 full, 180 new); rho: Moon-target separation; zm: Moon zenith distance (deg)."""
+    if zm >= 90:
+        return 0.0
+    I = 10 ** (-0.4 * (3.84 + 0.026 * abs(alpha) + 4e-9 * alpha ** 4))
+    f = 10 ** 5.36 * (1.06 + math.cos(rho * D2R) ** 2) + 10 ** (6.15 - rho / 40)
+    return f * I * 10 ** (-0.4 * k * _airmass(zm)) * (1 - 10 ** (-0.4 * k * _airmass(z)))
+
+
+def dark_sky(sqm, z, k=EXTINCTION):
+    """Moonless sky brightness (nanoLamberts) at zenith distance z for a site of zenith brightness sqm."""
+    b0 = 34.08 * math.exp(20.7233 - 0.92104 * sqm)
+    x = _airmass(z)
+    return b0 * 10 ** (-0.4 * k * (x - 1)) * x
+
+
+def _runs(flags):
+    """[(start, end)] index ranges where flags are true (end exclusive)."""
+    out, s = [], None
+    for i, f in enumerate(flags + [False]):
+        if f and s is None:
+            s = i
+        elif not f and s is not None:
+            out.append((s, i))
+            s = None
+    return out
+
+
+def plan_night(times, effs, ids, types, threshold=SWITCH, labels=None):
+    """Suggest a primary and a secondary target for one night.
+
+    effs: id -> per-moment efficiency (0 when the target is below 30 deg or it is not dark), by the target's type.
+    ids are in priority order. The primary is the first broadband target that reaches `threshold` of its moonless
+    value, else the first LP target worth MIN_EQ hours; the secondary is the first of the rest with at least an hour
+    (else the best) in the dark time the primary leaves."""
+    step_h = STEP_MIN / 60
+    name = lambda i: (labels or {}).get(i, i)
+    cand = [i for i in ids if i in effs]
+    if not cand:
+        return None
+    eq = {i: sum(effs[i]) * step_h for i in cand}
+    potential = {i: sum(1 for e in effs[i] if e > 0) * step_h for i in cand}
+    quality = {i: (eq[i] / potential[i]) if potential[i] else 0 for i in cand}
+    bb = [i for i in cand if types.get(i) != "lp" and potential[i] >= 1 and quality[i] >= threshold and eq[i] >= MIN_EQ]
+    lp = [i for i in cand if types.get(i) == "lp" and eq[i] >= MIN_EQ]
+    if bb:
+        primary = bb[0]
+        why = "broadband: %d%% of its moonless value" % round(quality[primary] * 100)
+    elif lp:
+        primary = lp[0]
+        best_bb = max((i for i in cand if types.get(i) != "lp" and potential[i] >= 1), key=lambda i: quality[i], default=None)
+        why = ("Moon too bright for broadband (%s: %d%%)" % (name(best_bb), round(quality[best_bb] * 100))) if best_bb else "LP target"
+    else:
+        rest = [i for i in cand if eq[i] >= MIN_EQ]
+        if not rest:
+            return {"primary": None, "secondary": None, "why": "no target gets %.1f equivalent hours" % MIN_EQ}
+        primary = max(rest, key=lambda i: eq[i])
+        why = "best available"
+    # The primary's window: its longest stretch worth imaging
+    runs = _runs([e >= WORTH for e in effs[primary]]) or _runs([e > 0 for e in effs[primary]])
+    a, b = max(runs, key=lambda r: sum(effs[primary][r[0]:r[1]]))
+    taken = set(range(a, b))
+    pick = lambda i, s, e: {"id": i, "type": types.get(i, "broadband"), "start": times[s].isoformat(),
+                            "end": times[min(e, len(times) - 1)].isoformat(),
+                            "eq_hours": round(sum(effs[i][s:e]) * step_h, 2), "quality": round(quality[i], 2)}
+    out = {"primary": pick(primary, a, b), "secondary": None, "why": why}
+    options = []                       # (target's priority, hours, id, start, end): its best stretch outside the primary
+    for rank, i in enumerate(cand):
+        if i == primary:
+            continue
+        free = [e if k not in taken else 0 for k, e in enumerate(effs[i])]
+        stretches = [(sum(free[s:e]) * step_h, s, e) for s, e in _runs([x >= WORTH for x in free])]
+        if stretches:
+            v, s, e = max(stretches)
+            if v >= MIN_EQ:
+                options.append((rank, v, i, s, e))
+    first = next((o for o in options if o[1] >= 1.0), None) or max(options, key=lambda o: o[1], default=None)
+    if first:
+        out["secondary"] = pick(first[2], first[3], first[4])
+    return out
+
+
+def night(site, date, targets, sqm=None, lp_moon=LP_MOON, plan_ids=(), types=None, threshold=SWITCH):
+    """One night (evening date) at a site: Sun, Moon, dark windows, each target's visibility, and a plan.
+
+    Each target gets equivalent dark hours: time above GOOD_ALT in astronomical dark, each moment weighted by
+    dark-sky / (dark-sky + moonlight) brightness behind it - broadband (eq_bb) and through the LP filter (eq_lp,
+    moonlight scaled by lp_moon). types: id -> "broadband" | "lp"."""
     tz = ZoneInfo(site["tz"])
     lat, lon = site["lat"], site["lon"]
+    sqm = sqm or site.get("sqm") or DEFAULT_SQM
+    types = types or {}
     t0 = datetime.datetime(date.year, date.month, date.day, 12, tzinfo=tz)
-    times, sun, moon, moon_pos = [], [], [], []
+    times, sun, moon, moon_pos, alpha = [], [], [], [], []
     for i in range(0, 24 * 60 // STEP_MIN + 1):
         t = t0 + datetime.timedelta(minutes=i * STEP_MIN)
         j = jd(t.astimezone(datetime.timezone.utc))
-        sra, sdec = ecl_to_eq(*sun_ecl(j), j)
+        ls, _ = sun_ecl(j)
+        sra, sdec = ecl_to_eq(ls, 0.0, j)
         lm, bm, par = moon_ecl(j)
         mra, mdec = ecl_to_eq(lm, bm, j)
         times.append(t)
         sun.append(altitude(sra, sdec, j, lat, lon))
         h = altitude(mra, mdec, j, lat, lon)
         moon.append(h - par * math.cos(h * D2R))          # topocentric (parallax is ~1 deg)
-        moon_pos.append((mra, mdec, par))
+        moon_pos.append((mra, mdec))
+        alpha.append(180 - math.acos(math.cos(bm * D2R) * math.cos((lm - ls) * D2R)) / D2R)
     sunset = next((t for t, d in _crossings(times, sun, SUN_HORIZON) if d == "down"), None)
     sunrise = next((t for t, d in reversed(_crossings(times, sun, SUN_HORIZON)) if d == "up"), None)
     dusk = next((t for t, d in _crossings(times, sun, DARK_SUN) if d == "down"), None)
@@ -191,27 +296,45 @@ def night(site, date, targets):
     frac, waxing, age = moon_phase(jm)
     mra, mdec = ecl_to_eq(*moon_ecl(jm)[:2], jm)
 
-    tgt = []
+    tgt, effs = [], {}
     js = [jd(t.astimezone(datetime.timezone.utc)) for t in times]
     lsts = [lst(j, lon) for j in js]
     sp, cp = math.sin(lat * D2R), math.cos(lat * D2R)
+    step_h = STEP_MIN / 60
     for tg in targets:
         sd, cd = math.sin(tg["dec"] * D2R), math.cos(tg["dec"] * D2R)
         has = [(L - tg["ra"] + 180) % 360 - 180 for L in lsts]          # hour angle, -180..180
         alts = [math.asin(sp * sd + cp * cd * math.cos(h * D2R)) / D2R for h in has]
-        good_dark = sum(1 for a, s in zip(alts, dark_flags) if s and a >= GOOD_ALT) * STEP_MIN / 60
-        good_moonless = sum(1 for a, s in zip(alts, moonless) if s and a >= GOOD_ALT) * STEP_MIN / 60
+        good_dark = sum(1 for a, s in zip(alts, dark_flags) if s and a >= GOOD_ALT) * step_h
+        good_moonless = sum(1 for a, s in zip(alts, moonless) if s and a >= GOOD_ALT) * step_h
+        e_bb, e_lp = [], []
+        for k, (a, d) in enumerate(zip(alts, dark_flags)):
+            if not d or a < GOOD_ALT:
+                e_bb.append(0.0)
+                e_lp.append(0.0)
+                continue
+            z = 90 - a
+            bd = dark_sky(sqm, z)
+            bm_ = moon_sky(alpha[k], separation(tg["ra"], tg["dec"], *moon_pos[k]), 90 - moon[k], z) if moon[k] > -0.583 else 0.0
+            e_bb.append(bd / (bd + bm_))
+            e_lp.append(bd / (bd + lp_moon * bm_))
+        typ = types.get(tg["id"], "broadband")
+        effs[tg["id"]] = e_lp if typ == "lp" else e_bb
         transit = None                                                  # hour angle passing 0 during the night
         for i in range(1, len(has)):
             if has[i - 1] < 0 <= has[i] and has[i] - has[i - 1] < 90:
                 f = -has[i - 1] / (has[i] - has[i - 1])
                 transit = times[i - 1] + (times[i] - times[i - 1]) * f
                 break
+        eq_bb, eq_lp = sum(e_bb) * step_h, sum(e_lp) * step_h
+        eq = eq_lp if typ == "lp" else eq_bb
         tgt.append({
-            "id": tg["id"], "transit": transit.isoformat() if transit else None,
+            "id": tg["id"], "type": typ, "transit": transit.isoformat() if transit else None,
             "transit_alt": round(90 - abs(lat - tg["dec"]), 1),
             "max_alt_dark": round(max((a for a, s in zip(alts, dark_flags) if s), default=-90), 1),
             "hours_dark": round(good_dark, 2), "hours_moonless": round(good_moonless, 2),
+            "eq_bb": round(eq_bb, 2), "eq_lp": round(eq_lp, 2), "eq": round(eq, 2),
+            "quality": round(eq / good_dark, 2) if good_dark else 0,
             "moon_sep": round(separation(tg["ra"], tg["dec"], mra, mdec), 1),
         })
     iso = lambda t: t.isoformat() if t else None
@@ -221,7 +344,9 @@ def night(site, date, targets):
         "dark_hours": round(hours(dark), 2), "moonless_hours": round(hours(windows), 2),
         "moon": {"illumination": round(frac, 3), "waxing": waxing, "age": round(age, 1), "phase": phase_name(frac, waxing),
                  "events": moon_events},
-        "targets": tgt,
+        "sqm": sqm, "targets": tgt,
+        "plan": plan_night(times, effs, list(plan_ids), types, threshold,
+                           {t["id"]: t.get("label", t["id"]) for t in targets}) if plan_ids else None,
     }
 
 

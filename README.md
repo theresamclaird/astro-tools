@@ -507,6 +507,20 @@ they would from a terminal.
   optional third column in `_tools/site-names.tsv` (e.g. `TX<TAB>Texas<TAB>America/Chicago`,
   default: this computer's time zone). Computed locally with low-precision
   Sun and Moon formulas: rise, set and twilight times to within a minute or two.
+- **Planner** (on the Sky page): each target's *equivalent dark hours*, its
+  time above 30° in astronomical dark with each moment weighted by how much the
+  Moon brightens the sky behind it (Krisciunas & Schaefer 1991): an hour under a
+  sky twice as bright counts as half. Broadband targets (galaxies, IR-cut) take
+  the full moonlight; LP targets (emission nebulae through the dual-band filter)
+  a fraction of it. A target's type comes from the filters used on it and can be
+  switched with a click. For each night and site the planner suggests a primary
+  target, your highest-ranked broadband target that reaches 80% of its moonless
+  value, else your highest-ranked LP target, and a secondary for the dark time
+  left, with time windows and the reason. The ranked target list, the 80%
+  threshold, the LP filter's moonlight factor and each site's darkness can be
+  changed on the page (kept in the browser); a site's darkness (SQM) can also be
+  given as a fourth column of `_tools/site-names.tsv`. A darker site makes the
+  Moon matter more: from a suburban sky, broadband targets are rarely held back.
 - **Backups & pipeline**: each backup destination's last good run, last full
   check and how many sessions it is missing; anything not yet backed up; the
   `incoming/` folder; the stacking queue; free disk space. A destination you no

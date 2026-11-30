@@ -64,6 +64,50 @@ class SkyTest(unittest.TestCase):
         self.assertEqual(full["targets"][0]["hours_moonless"], 0)
         self.assertGreater(full["targets"][0]["hours_dark"], 5)
 
+    def test_moonlight_model(self):
+        self.assertEqual(sky.moon_sky(10, 40, 95, 30), 0.0)                     # Moon below the horizon
+        near, far = sky.moon_sky(10, 15, 40, 30), sky.moon_sky(10, 90, 40, 30)
+        self.assertGreater(near, far)                                          # brighter close to the Moon
+        self.assertGreater(sky.moon_sky(0, 60, 40, 30), sky.moon_sky(90, 60, 40, 30))   # full brighter than quarter
+        self.assertGreater(sky.dark_sky(19.3, 0), sky.dark_sky(21.8, 0) * 5)    # suburban sky is ~10x brighter
+        # A full Moon brightens a dark site's sky far more, relative to its own darkness, than a suburban one
+        bm = sky.moon_sky(0, 60, 40, 30)
+        self.assertLess(sky.dark_sky(21.8, 30) / (sky.dark_sky(21.8, 30) + bm),
+                        sky.dark_sky(19.3, 30) / (sky.dark_sky(19.3, 30) + bm))
+
+    def test_equivalent_hours(self):
+        m31 = {"id": "M31", "ra": 10.68, "dec": 41.27, "label": "M 31"}
+        ngc = {"id": "NGC281", "ra": 13.2, "dec": 56.6, "label": "NGC 281"}
+        types = {"M31": "broadband", "NGC281": "lp"}
+        site = dict(TEXAS, sqm=21.8)
+        new = sky.night(site, datetime.date(2026, 12, 9), [m31, ngc], types=types)
+        t = new["targets"][0]
+        self.assertAlmostEqual(t["eq_bb"], t["hours_dark"], delta=0.1)          # no Moon: every hour counts
+        self.assertGreater(t["quality"], 0.98)
+        full = sky.night(site, datetime.date(2026, 12, 23), [m31, ngc], types=types)
+        m, n = full["targets"]
+        self.assertLess(m["quality"], 0.2)                                     # broadband is ruined by a full Moon
+        self.assertGreater(n["eq_lp"], m["eq_bb"] * 3)                         # the LP filter keeps far more
+        self.assertEqual((m["type"], n["type"]), ("broadband", "lp"))
+
+    def test_plan_rules(self):
+        times = [datetime.datetime(2026, 12, 1, 18, tzinfo=UTC) + datetime.timedelta(minutes=5 * i) for i in range(120)]
+        on = lambda a, b, v: [v if a <= i < b else 0.0 for i in range(120)]
+        effs = {"GAL": on(0, 70, 0.95), "NEB": on(0, 110, 0.9), "WINTER": on(60, 120, 0.9)}
+        types = {"GAL": "broadband", "NEB": "lp", "WINTER": "lp"}
+        p = sky.plan_night(times, effs, ["NEB", "GAL", "WINTER"], types, 0.8, {"GAL": "Galaxy"})
+        self.assertEqual(p["primary"]["id"], "GAL")             # broadband first when good enough, whatever its rank
+        self.assertEqual(p["secondary"]["id"], "NEB")           # then the highest-ranked target with an hour left
+        effs["GAL"] = on(0, 70, 0.5)                            # a bright Moon: 50% of its moonless value
+        p = sky.plan_night(times, effs, ["WINTER", "NEB", "GAL"], types, 0.8, {"GAL": "Galaxy"})
+        self.assertEqual(p["primary"]["id"], "WINTER")          # the highest-ranked LP target
+        self.assertIn("Galaxy: 50%", p["why"])
+        self.assertEqual(p["secondary"]["id"], "NEB")           # before WINTER rises
+        self.assertLessEqual(p["secondary"]["end"], p["primary"]["start"])
+        self.assertIsNone(sky.plan_night(times, effs, ["NOPE"], types))
+        empty = sky.plan_night(times, {"GAL": [0.0] * 120}, ["GAL"], types)
+        self.assertIsNone(empty["primary"])
+
     def test_separation(self):
         self.assertAlmostEqual(sky.separation(10, 20, 10, 20), 0, places=6)
         self.assertAlmostEqual(sky.separation(0, 0, 180, 0), 180, places=6)
@@ -97,9 +141,10 @@ class SkyTest(unittest.TestCase):
             with open(os.path.join(tmp, "_tools", "sites.tsv"), "w") as fh:
                 fh.write("-\t47.73\t-122.17\nTX\t31.55\t-99.38\n")
             with open(os.path.join(tmp, "_tools", "site-names.tsv"), "w") as fh:
-                fh.write("# names\n-\tKirkland, WA\tAmerica/Los_Angeles\nTX\tTexas\n")
+                fh.write("# names\n-\tKirkland, WA\tAmerica/Los_Angeles\t19.3\nTX\tTexas\n")
             s = archive_index.load_sites(tmp)
             self.assertEqual(s[""]["tz"], "America/Los_Angeles")
+            self.assertEqual((s[""]["sqm"], s["TX"]["sqm"]), (19.3, None))
             self.assertEqual(s["TX"]["name"], "Texas")
             self.assertEqual(s["TX"]["tz"], archive_index.local_zone())       # no zone given: this computer's
             sky.ZoneInfo(archive_index.local_zone())                         # and it is a real zone
