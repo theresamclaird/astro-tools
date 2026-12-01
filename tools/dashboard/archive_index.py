@@ -151,7 +151,8 @@ def _files(path):
 def _dirs(path):
     try:
         with os.scandir(path) as it:
-            return sorted(e.name for e in it if e.is_dir(follow_symlinks=False) and not e.name.startswith("."))
+            # skip hidden and NAS housekeeping folders (Synology @eaDir, #recycle, #snapshot)
+            return sorted(e.name for e in it if e.is_dir(follow_symlinks=False) and not e.name.startswith((".", "@", "#")))
     except OSError:
         return []
 

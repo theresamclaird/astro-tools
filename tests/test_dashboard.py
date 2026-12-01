@@ -201,6 +201,15 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([(i["name"], i["files"], i["bytes"]) for i in d["incoming"]], [("Seestar_Fit_x", 1, 5)])
         self.assertEqual(d["stack_queue"], [{"target": "M31_Andromeda-Galaxy", "session": "2026-10-12_S30-TX_LP"}])
 
+    def test_nas_housekeeping_folders_are_skipped(self):
+        before = [t["id"] for t in self.scan()["targets"]]
+        for d in ("Targets/@eaDir/x", "Targets/#recycle/y", "Targets/M31_Andromeda-Galaxy/raw/@eaDir/z"):
+            os.makedirs(os.path.join(self.arc, d))
+        d = self.scan()
+        self.assertEqual([t["id"] for t in d["targets"]], before)
+        m31 = next(t for t in d["targets"] if t["id"] == "M31_Andromeda-Galaxy")
+        self.assertFalse(any("@eaDir" in s["id"] for s in m31["sessions"]))
+
     def test_safe_path(self):
         self.assertIsNotNone(server.safe_path(self.arc, "Targets/M31_Andromeda-Galaxy/final/2026-09-23_old/old.jpg"))
         for bad in ("../x", "/etc/passwd", "Targets/../../etc/passwd", "Targets", "", "a\x00b"):
