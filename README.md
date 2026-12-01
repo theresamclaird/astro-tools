@@ -477,6 +477,7 @@ frame count changed are restacked, the other stored masters are reused.
 
 ```
 astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open] [--read-only]
+                [--allow-host NAME] [--tailscale-user LOGIN]
 ```
 
 Serves a dashboard at <http://127.0.0.1:8765/> showing what the archive holds.
@@ -572,6 +573,42 @@ previews of linear FITS stacks are made on first view and cached in
 
 It listens on 127.0.0.1 only, as there is no login. To keep it running, use a
 systemd user service (`systemctl --user`), or start it when needed.
+
+**Viewing it from other devices (Tailscale).** Run a second, read-only copy
+and let `tailscale serve` put it on your tailnet with HTTPS; nothing is exposed
+to the internet. The read-only page has no command token, no Jobs tab and no
+command buttons, and the server refuses commands whatever is sent.
+`--allow-host` lets it answer to the tailnet name (it otherwise answers only to
+127.0.0.1, against DNS rebinding) and `--tailscale-user` limits it to your own
+tailnet login, which Tailscale Serve passes on with each request, so other
+people's devices on the tailnet get a 403:
+
+```
+# ~/.config/systemd/user/astro-dashboard-tailnet.service
+[Unit]
+Description=astro-dashboard, read-only, for this tailnet (behind tailscale serve)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/astro-dashboard --port 8770 --read-only --allow-host MACHINE.TAILNET.ts.net --tailscale-user YOU@EXAMPLE.COM
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user enable --now astro-dashboard-tailnet
+loginctl enable-linger                                  # start it at boot, before you log in
+sudo tailscale serve --bg --https=443 http://127.0.0.1:8770
+```
+
+Then open `https://MACHINE.TAILNET.ts.net/` from any of your devices
+(`tailscale status --json` shows the name as `Self.DNSName`; HTTPS certificates
+must be on for the tailnet). `tailscale serve status` shows the setting and
+`sudo tailscale serve --https=443 off` removes it. The page works on phones:
+charts scale, and the forecast shows two days on narrow screens.
 
 ### Mosaics
 

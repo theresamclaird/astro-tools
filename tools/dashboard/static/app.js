@@ -197,7 +197,7 @@ function render() {
   $$("nav.main a").forEach((a) => { if (a.hasAttribute("aria-current")) a.setAttribute("aria-current", "page"); });
   let html = S.error ? `<div class="error-banner">${esc(S.error)}</div>` : "";
   if (r.name === "target") html += renderTarget(r.arg);
-  else if (r.name === "jobs") html += r.arg ? renderJob(r.arg) : renderJobs();
+  else if (r.name === "jobs" && !READ_ONLY) html += r.arg ? renderJob(r.arg) : renderJobs();
   else if (r.name === "sky") html += renderSky();
   else if (r.name === "sessions") html += renderSessions();
   else if (r.name === "backups") html += renderBackups();
@@ -627,7 +627,7 @@ function destButtons(dest) {
 function settingBtn(label, onclick) {
   const id = `act-${Math.random().toString(36).slice(2, 9)}`;
   ACTION_HANDLERS[id] = onclick;
-  return `<button class="btn small" data-act="${id}" ${JOBS.enabled ? "" : 'disabled title="The dashboard is read-only"'}>${esc(label)}</button>`;
+  return JOBS.enabled ? `<button class="btn small" data-act="${id}">${esc(label)}</button>` : "";
 }
 async function retireDest(dest, retire) {
   const d = S.data.backups.destinations.find((x) => x.dest === dest);

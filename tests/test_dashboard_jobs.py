@@ -367,6 +367,31 @@ class ServerGuardTest(unittest.TestCase):
         finally:
             self.server.Handler.state.actions = True
 
+    def test_shared_over_tailscale(self):
+        """--allow-host NAME --tailscale-user LOGIN: that name and login only, and a page with no token."""
+        st = self.server.Handler.state
+        shared = self.server.make_state(st.archive, None, "nas:/x", "127.0.0.1", self.port, False,
+                                        allow_hosts=["Prometheus.tail1.ts.net."], ts_users=["Me@Example.com"])
+        self.server.Handler.state = shared
+        try:
+            ts = {"Host": "prometheus.tail1.ts.net", "Tailscale-User-Login": "me@example.com"}
+            st_, page = self.req("GET", "/", headers=ts)
+            self.assertEqual(st_, 200)
+            self.assertIn(b'name="astro-mode" content="read-only"', page)
+            self.assertIn(b'name="astro-token" content=""', page)                  # nothing to run commands with
+            self.assertEqual(self.req("GET", "/api/archive", headers=dict(ts, Host="prometheus.tail1.ts.net:443"))[0], 200)
+            self.assertEqual(self.req("GET", "/", headers=dict(ts, **{"Tailscale-User-Login": "other@example.com"}))[0], 403)
+            self.assertEqual(self.req("GET", "/", headers={"Host": "prometheus.tail1.ts.net"})[0], 403)
+            self.assertEqual(self.req("GET", "/", headers=dict(ts, Host="evil.example"))[0], 421)
+            body = json.dumps({"kind": "backup"})
+            self.assertEqual(self.req("POST", "/api/jobs", body, dict(ts, **{"Content-Type": "application/json",
+                                                                          "X-Astro-Token": shared.token}))[0], 403)
+        finally:
+            self.server.Handler.state = st
+
+    def test_full_page_mode(self):
+        self.assertIn(b'name="astro-mode" content="full"', self.req("GET", "/")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

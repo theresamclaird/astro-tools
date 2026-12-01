@@ -148,8 +148,9 @@ function drawWxForecast(el) {
   const s = SKY.data.sites.find((x) => x.tag === el.dataset.site), h = s && wxHourly(s.tag); if (!h) return;
   const now = Date.now();
   let i0 = h.time.findIndex((t) => t * 1000 > now - 36e5); if (i0 < 0) return;
-  const idx = []; for (let i = i0; i < h.time.length && idx.length < WX_HOURS; i++) idx.push(i);
-  const W = Math.max(320, el.clientWidth), m = { l: 82, r: 4, t: 18, b: 22 }, rh = 14, gap = 2;
+  const narrow = el.clientWidth < 640, span = narrow ? 48 : WX_HOURS;    // phones: two days
+  const idx = []; for (let i = i0; i < h.time.length && idx.length < span; i++) idx.push(i);
+  const W = Math.max(280, el.clientWidth), m = { l: narrow ? 70 : 82, r: 4, t: 18, b: 22 }, rh = 14, gap = 2;
   const top = m.t + 12;                                     // the light strip sits above the rows
   const H = top + WX_ROWS.length * (rh + gap) + m.b;
   const cw = (W - m.l - m.r) / idx.length, x = (k) => m.l + k * cw;

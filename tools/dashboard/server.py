@@ -2,6 +2,7 @@
 """astro-dashboard: a local web dashboard for the astro archive.
 
     astro-dashboard [--port 8765] [--host 127.0.0.1] [--archive PATH] [--open] [--read-only]
+                    [--allow-host NAME] [--tailscale-user LOGIN]
 
 Serves http://127.0.0.1:8765/ with what the archive holds: targets, hours per
 site, nights, processed images (with side-by-side comparison) and backup state.
@@ -68,6 +69,7 @@ class State:
         self.actions = False
         self.token = secrets.token_urlsafe(32)
         self.hosts = set()
+        self.ts_users = set()
         self.settings_path = SETTINGS
         self.settings = {}
         self.weather = weather.Weather(os.path.join(CACHE, "weather"))
@@ -239,12 +241,19 @@ class Handler(BaseHTTPRequestHandler):
         """Answer only to the address we listen on (stops DNS-rebinding pages from reading or acting)."""
         return (self.headers.get("Host") or "").lower() in self.state.hosts
 
+    def user_ok(self):
+        """With --tailscale-user: only those tailnet logins (Tailscale Serve sets Tailscale-User-Login)."""
+        allowed = self.state.ts_users
+        return not allowed or (self.headers.get("Tailscale-User-Login") or "").lower() in allowed
+
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
         if not self.host_ok():
             return self.send(421, b"wrong host")
+        if not self.user_ok():
+            return self.send(403, b"not for this tailnet login")
         url = urllib.parse.urlsplit(self.path)
         q = urllib.parse.parse_qs(url.query)
         path = url.path
@@ -301,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
         """Start or cancel a job. Needs: our Host, our Origin (if sent), JSON, and the page's token."""
         if not self.host_ok():
             return self.send(421, b"wrong host")
+        if not self.user_ok():
+            return self.send(403, b"not for this tailnet login")
         origin = self.headers.get("Origin")
         if origin and urllib.parse.urlsplit(origin).netloc.lower() not in self.state.hosts:
             return self.send_json(403, {"error": "request from another site"})
@@ -332,8 +343,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": str(ex)})
 
     def index(self):
+        """The page, with the command token only when commands are on (a read-only page never gets it)."""
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
-            html = fh.read().replace('content="__ASTRO_TOKEN__"', 'content="%s"' % self.state.token)
+            html = fh.read().replace('content="__ASTRO_TOKEN__"', 'content="%s"' % (self.state.token if self.state.actions else ""))
+        html = html.replace('content="__ASTRO_MODE__"', 'content="%s"' % ("full" if self.state.actions else "read-only"))
         self.send(200, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def static(self, rel):
@@ -416,11 +429,16 @@ def read_config():
     return conf
 
 
-def make_state(archive, work, nas, host, port, actions, fetch_sources=()):
+def make_state(archive, work, nas, host, port, actions, fetch_sources=(), allow_hosts=(), ts_users=()):
     st = State(archive, work, nas)
     st.actions = actions
     names = set(LOOPBACK) | {host}
     st.hosts = {("[%s]:%d" if ":" in h else "%s:%d") % (h, port) for h in names}
+    for h in allow_hosts:                          # names a proxy forwards for (e.g. tailscale serve, HTTPS on 443)
+        h = h.strip().rstrip(".").lower()
+        if h:
+            st.hosts |= {h, h + ":443"}
+    st.ts_users = {u.strip().lower() for u in ts_users if u.strip()}
     st.jobs = jobs.JobManager(REPO, archive, CONFIG, STATE_DIR, nas=nas, on_finish=st.invalidate,
                               fetch_sources=fetch_sources)
     st.load_settings()
@@ -437,21 +455,29 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="open the dashboard in the browser")
     ap.add_argument("--read-only", action="store_true", help="switch off running the astro-tools commands")
     ap.add_argument("--allow-remote-actions", action="store_true",
-                    help="allow running commands when listening on a non-loopback --host")
+                    help="allow running commands when listening on a non-loopback --host or with --allow-host")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="also answer to this host name, for a reverse proxy in front (e.g. the machine's tailnet name "
+                         "with tailscale serve); switches commands off unless --allow-remote-actions")
+    ap.add_argument("--tailscale-user", action="append", default=[], metavar="LOGIN",
+                    help="only answer requests that Tailscale Serve marks as from this tailnet login (repeatable)")
     a = ap.parse_args(argv)
     if not a.archive or not os.path.isdir(os.path.join(a.archive, "Targets")):
         sys.exit("Archive not found at %s (no Targets/ folder). Set ASTRO_ARCHIVE or use --archive." % a.archive)
-    local = a.host in LOOPBACK
+    local = a.host in LOOPBACK and not a.allow_host
     actions = not a.read_only and (local or a.allow_remote_actions)
     Handler.state = make_state(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"), a.host, a.port, actions,
-                               (conf.get("ASTRO_FETCH") or "").split())
+                               (conf.get("ASTRO_FETCH") or "").split(), a.allow_host, a.tailscale_user)
     Handler.state.snapshot()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     httpd.daemon_threads = True
     url = "http://%s:%d/" % ("127.0.0.1" if a.host in ("0.0.0.0", "") else a.host, a.port)
     print("astro-dashboard: %s  (archive %s; commands %s; Ctrl-C to stop)"
           % (url, a.archive, "on" if actions else "off"), flush=True)
-    if not local:
+    if a.allow_host:
+        print("  also answering to %s%s" % (", ".join(a.allow_host),
+              "; only for %s" % ", ".join(a.tailscale_user) if a.tailscale_user else ""), flush=True)
+    if a.host not in LOOPBACK:
         print("  warning: listening on %s - anyone who can reach this machine can browse the archive" % a.host,
               flush=True)
     if a.open:

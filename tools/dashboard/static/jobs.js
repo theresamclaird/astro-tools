@@ -1,7 +1,10 @@
 "use strict";
 /* Running the astro-tools commands from the dashboard. Loaded before app.js; uses its helpers at call time. */
 
-const JOBS = { list: [], enabled: false, options: null, optSig: "", runningId: null, timer: null, viewer: null };
+/* A read-only dashboard (--read-only, or shared with --allow-host) says so in the page: no commands, no Jobs tab. */
+const READ_ONLY = ((document.querySelector('meta[name="astro-mode"]') || {}).content || "") === "read-only";
+if (READ_ONLY) document.documentElement.classList.add("read-only");
+const JOBS = { list: [], enabled: !READ_ONLY, options: null, optSig: "", runningId: null, timer: null, viewer: null };
 const TOKEN = (document.querySelector('meta[name="astro-token"]') || {}).content || "";
 const JOB_NAMES = { clean: "astro-clean", fetch: "astro-fetch", ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };
 const MAX_LOG_LINES = 4000;
@@ -25,6 +28,7 @@ const canRun = () => JOBS.enabled && !busyReason();
 
 /* ---------- polling ---------- */
 async function loadJobs() {
+  if (READ_ONLY) return;
   try {
     const r = await fetch("/api/jobs", { cache: "no-store" });
     if (!r.ok) return;
@@ -183,6 +187,7 @@ const ACTIONS = {
 
 /* Small buttons other pages drop in. */
 function actionBtn(label, onclick, opts = {}) {
+  if (!JOBS.enabled) return "";                        // read-only: no command buttons at all
   const dis = !JOBS.enabled ? "Commands are switched off" : opts.disabled || busyReason();
   const id = `act-${Math.random().toString(36).slice(2, 9)}`;
   ACTION_HANDLERS[id] = onclick;
