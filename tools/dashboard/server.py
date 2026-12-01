@@ -14,7 +14,9 @@ need a token that only the dashboard's own page has, and the server answers
 only to the address it listens on, so other web pages cannot start them.
 
 Previews of TIFF and FITS files are made on first view and kept in
-~/.cache/astro-tools/dashboard/ (safe to delete at any time). Job logs are
+~/.cache/astro-tools/dashboard/ (safe to delete at any time), as are the
+Sky page's weather forecasts and satellite tiles (see weather.py for the
+sources; only site coordinates rounded to about 10 km are sent out). Job logs are
 kept in ~/.local/state/astro-tools/dashboard/jobs/.
 
 Listens on 127.0.0.1 only unless --host is given: there is no login. On any
@@ -42,6 +44,7 @@ import archive_index  # noqa: E402
 import jobs           # noqa: E402
 import sky            # noqa: E402
 import previews       # noqa: E402
+import weather        # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
@@ -67,6 +70,7 @@ class State:
         self.hosts = set()
         self.settings_path = SETTINGS
         self.settings = {}
+        self.weather = weather.Weather(os.path.join(CACHE, "weather"))
 
     def load_settings(self):
         try:
@@ -168,6 +172,14 @@ class State:
         out["phases"] = [{"time": t.isoformat(), "name": nm} for t, nm in sky.principal_phases(start_utc, n + 2)]
         return out
 
+    def weather_all(self):
+        """Forecast, satellite frames, radar and Clear Sky Chart for every site with coordinates."""
+        from concurrent.futures import ThreadPoolExecutor
+        sites = [s for s in self.current()["sites"] if s.get("lat") is not None]
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            got = list(ex.map(self.weather.site, sites))
+        return {"sites": {w["tag"]: w for w in got}, "tile_url": "/api/wxtile"}
+
     @staticmethod
     def target_types(data):
         """'lp' for targets shot mostly through the LP filter, else 'broadband' (from the sessions' filters)."""
@@ -256,6 +268,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"enabled": self.state.actions, "jobs": lst})
             if path == "/api/sky":
                 return self.send_json(200, self.state.sky(q))
+            if path == "/api/weather":
+                return self.send_json(200, self.state.weather_all())
+            if path == "/api/wxtile":
+                return self.wxtile(q)
             if path == "/api/jobs/options":
                 opts = self.state.jobs.options(self.state.current())
                 opts["enabled"] = self.state.actions
@@ -341,6 +357,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, b"not found")
         with open(full, "rb") as fh:
             self.send(200, fh.read(), types[ext], {"Cache-Control": "private, max-age=3600"})
+
+    def wxtile(self, q):
+        one = lambda k: (q.get(k) or [""])[0]
+        try:
+            z, y, x = int(one("z")), int(one("y")), int(one("x"))
+        except ValueError:
+            return self.send(400, b"bad tile")
+        try:
+            data = self.state.weather.tile(one("layer"), one("time") or None, z, y, x)
+        except Exception as e:                                 # GIBS unreachable or no such frame
+            missing = getattr(e, "code", None) == 404
+            return self.send(404 if missing else 502, ("satellite tile: %s" % e).encode())
+        if data is None:
+            return self.send(400, b"bad tile")
+        return self.send(200, data, "image/png", {"Cache-Control": "private, max-age=86400, immutable"})
 
     def image(self, rel, w):
         full = safe_path(self.state.archive, rel)

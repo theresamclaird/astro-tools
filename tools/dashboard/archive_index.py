@@ -87,8 +87,8 @@ def load_sites(archive):
                 sites[tag] = {"lat": float(f[1]), "lon": float(f[2])}
             except ValueError:
                 continue
-    names, zones, sqms = {}, {}, {}
-    path = os.path.join(archive, "_tools", "site-names.tsv")      # tag<TAB>name[<TAB>time zone[<TAB>SQM]]
+    names, zones, sqms, charts = {}, {}, {}, {}
+    path = os.path.join(archive, "_tools", "site-names.tsv")   # tag<TAB>name[<TAB>time zone[<TAB>SQM[<TAB>CSC key]]]
     if os.path.isfile(path):
         with open(path, encoding="utf-8") as fh:
             lines = fh.readlines()
@@ -105,12 +105,15 @@ def load_sites(archive):
                     sqms[key] = float(f[3])
                 except ValueError:
                     pass
+            if len(f) > 4 and re.fullmatch(r"[A-Za-z0-9]{2,40}", f[4].strip()):
+                charts[key] = f[4].strip()                       # cleardarksky.com chart key, e.g. StrfrntObsTX
     sites.setdefault("", {"lat": None, "lon": None})
     for tag, s in sites.items():
         s["tag"] = tag
         s["name"] = names.get(tag) or ("Home" if tag == "" else tag)
         s["tz"] = zones.get(tag) or local_zone()
         s["sqm"] = sqms.get(tag)                                    # natural sky brightness, mag/arcsec^2
+        s["csc"] = charts.get(tag)
     return sites
 
 

@@ -343,3 +343,22 @@ table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
 .plan-list .icon-btn { padding: 2px 8px; }
 .field { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; flex-wrap: wrap; }
 .field input { width: 72px; font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
+
+/* Sky page weather */
+.wx-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px;
+  box-shadow: inset 0 0 0 1px rgba(127,127,127,.25); }
+.wx-ramp { display: inline-block; width: 64px; height: 10px; border-radius: 3px;
+  background: linear-gradient(90deg, #0d366b, #2a78d6, #86b6ef, #cde2fb); }
+.wx-col { fill: none; stroke: var(--text-primary); stroke-width: 1.5; }
+.wx-panels { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; margin-top: 14px; align-items: start; }
+@media (max-width: 900px) { .wx-panels { grid-template-columns: 1fr; } }
+.wx-sat-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.wx-time { font-size: 12.5px; color: var(--text-secondary); }
+.wx-sat-svg { display: block; width: 100%; height: auto; border-radius: 8px; background: #000; }
+.wx-sat-svg text { font-size: 15px; }
+.wx-slider { width: 100%; margin: 6px 0 2px; }
+.wx-fig { margin: 0; }
+.wx-fig img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.wx-fig figcaption { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
+.wx-csc { margin-top: 14px; overflow-x: auto; }
+.wx-csc img { max-width: none; }

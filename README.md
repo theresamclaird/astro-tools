@@ -521,6 +521,21 @@ they would from a terminal.
   changed on the page (kept in the browser); a site's darkness (SQM) can also be
   given as a fourth column of `_tools/site-names.tsv`. A darker site makes the
   Moon matter more: from a suburban sky, broadband targets are rarely held back.
+- **Weather** (on the Sky page), per site, from free sources with no keys:
+  an hourly forecast for the next four days in the style of a Clear Sky Chart
+  (total, high, mid and low cloud, chance of rain, humidity, wind; darker is
+  better) under a strip showing dark, moonlit and twilight hours, from
+  [Open-Meteo](https://open-meteo.com) (CC BY 4.0); a satellite loop of the last
+  three hours centred on the site, GeoColor or infrared, from NASA GIBS
+  (GOES-East, GOES-West or Himawari, whichever sees the site best; frames arrive
+  20–60 minutes late); the nearest NWS radar loop for US sites; and the site's
+  [Clear Sky Chart](https://www.cleardarksky.com) (with seeing and transparency)
+  when its key is the fifth column of `_tools/site-names.tsv` (e.g.
+  `StrfrntObsTX`, from the chart's URL). Tonight's card and the suggested plan
+  show each night's forecast cloud over astronomical dark. Only coordinates
+  rounded to 0.1° (about 10 km) are sent out; forecasts and satellite tiles are
+  cached in `~/.cache/astro-tools/dashboard/weather/` (tiles are pruned after
+  two days).
 - **Backups & pipeline**: each backup destination's last good run, last full
   check and how many sessions it is missing; anything not yet backed up; the
   `incoming/` folder; the stacking queue; free disk space. A destination you no
@@ -605,7 +620,7 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
   _tools/
     targets.tsv                              optional extra name mappings
     sites.tsv                                observing sites for site tags
-    site-names.tsv                           optional display names and time zones for sites (astro-dashboard)
+    site-names.tsv                           optional site names, time zones, SQM and Clear Sky Chart keys (astro-dashboard)
     logs/                                    astro-backup logs
 ```
 

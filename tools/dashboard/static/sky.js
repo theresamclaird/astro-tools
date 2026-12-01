@@ -92,12 +92,14 @@ function renderSky() {
   }
   const sites = visibleSkySites();
   if (!sites.length) return `<div class="empty">No site coordinates in _tools/sites.tsv.</div>`;
+  loadWeather();
   const sel = SKY.date || sites[0].tonight;
   const phases = SKY.data.phases.slice(0, 4).map((p) => `<span class="nowrap">${esc(p.name)} ${new Date(p.time).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>`).join(" · ");
   return `
   <div class="page-head"><div><h1>Sky</h1>
     <div class="sub">Dark means the Sun below ${Math.abs(SKY.data.dark_sun)}° and the Moon below the horizon. Times are local to each site. ${phases}</div></div></div>
   <div class="tiles sky-tonight">${sites.map(tonightCard).join("")}</div>
+  ${sites.map(wxCardHTML).join("")}
   ${sites.map(planCardHTML).join("")}
   ${sites.map((s) => `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Next ${s.nights.length} nights · ${esc(s.name)}</h2>
       <span class="spacer"></span><div class="legend">
@@ -129,12 +131,13 @@ function planCardHTML(s) {
   return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Suggested plan · ${esc(s.name)}</h2>
       <span class="muted" style="font-size:12.5px">primary: your highest-ranked broadband target at ${Math.round(SKY.data.planner.threshold * 100)}%+ of its moonless value, else your highest-ranked LP target</span>
       <span class="spacer"></span>${nights.length > 10 ? `<button class="link-btn" data-planmore="${esc(siteKey(s.tag))}">Show all nights</button>` : ""}</div>
-    <div class="card-body"><div class="table-wrap"><table class="plan-table"><thead><tr><th>Night</th><th>Moon</th><th>Primary</th><th>Then</th><th>Why</th></tr></thead><tbody>${
+    <div class="card-body"><div class="table-wrap"><table class="plan-table"><thead><tr><th>Night</th><th>Moon</th><th title="Forecast cloud cover over astronomical dark (next week or so)">Clouds</th><th>Primary</th><th>Then</th><th>Why</th></tr></thead><tbody>${
       nights.map((n, i) => { const p = n.plan;
         const change = i > 0 && nights[i - 1].plan.primary && p.primary && nights[i - 1].plan.primary.type !== p.primary.type;
         return `<tr class="${i >= 10 ? `plan-more-${esc(siteKey(s.tag))}` : ""} ${n.date === sel ? "sel" : ""} ${change ? "switch" : ""}" ${i >= 10 ? "hidden" : ""}>
           <td class="nowrap"><button class="link-btn" data-skynight="${n.date}">${fmtDay(n.date)}</button></td>
           <td class="nowrap">${moonIcon(n.moon.illumination, n.moon.waxing, 16)} ${Math.round(n.moon.illumination * 100)}%</td>
+          <td>${wxPlanCell(s, n)}</td>
           <td>${planPart(p.primary)}</td><td>${planPart(p.secondary)}</td>
           <td class="secondary" style="font-size:12.5px">${change ? "<b>Switch:</b> " : ""}${esc(p.why)}</td></tr>`; }).join("")}</tbody></table></div></div></div>`;
 }
@@ -188,6 +191,7 @@ function tonightCard(s) {
       <dt>Astronomical dark</dt><dd>${hm(n.dusk)} – ${hm(n.dawn)} <span class="muted">(${n.dark_hours.toFixed(1)} h)</span></dd>
       <dt>Sun</dt><dd>sets ${hm(n.sunset)}, rises ${hm(n.sunrise)}</dd>
       <dt>Moon</dt><dd>${ev || "–"}</dd>
+      <dt>Weather</dt><dd>${wxTonightHTML(s)}</dd>
       ${n.plan && n.plan.primary ? `<dt>Suggested</dt><dd>${planPart(n.plan.primary)}${n.plan.secondary ? `<div style="margin-top:4px">then ${planPart(n.plan.secondary)}</div>` : ""}</dd>` : ""}</dl></div>`;
 }
 
@@ -265,6 +269,7 @@ function drawSkyNights(el) {
     r.addEventListener("mousemove", (e) => showTip(e, `<div class="t-title">${fmtDay(n.date)}</div>
       <div class="t-row">${moonIcon(n.moon.illumination, n.moon.waxing, 16)} ${esc(n.moon.phase)}, ${Math.round(n.moon.illumination * 100)}%</div>
       <div class="t-row"><span class="swatch" style="width:9px;height:9px;border-radius:2px;background:${siteColor(s.tag)}"></span>Dark, no Moon<span class="v">${n.moonless_hours.toFixed(1)} h</span></div>
+      ${wxTipRow(s, n)}
       <div class="t-foot">${n.windows.map(([a, b]) => `${hm(a)} – ${hm(b)}`).join(", ") || "Moon up all night"}<br>Click to plan this night</div>`));
     r.addEventListener("mouseleave", hideTip);
     r.addEventListener("click", () => { hideTip(); loadSky(n.date); });
@@ -322,6 +327,7 @@ function drawAltChart(el) {
 function bindSky() {
   $$(".chart[id^='nights-']").forEach((el) => S.charts.push(() => drawSkyNights(el)));
   $$(".chart[id^='alt-']").forEach((el) => S.charts.push(() => drawAltChart(el)));
+  bindWeather();
   $$("[data-skypick]").forEach((cb) => cb.addEventListener("change", () => {
     let cur = pickedTargets();
     cur = cb.checked ? [...cur, cb.dataset.skypick].slice(0, TARGET_SLOTS.length) : cur.filter((x) => x !== cb.dataset.skypick);
@@ -355,10 +361,12 @@ function bindSky() {
 /* For the Overview: a compact tonight summary. */
 function skyTileHTML() {
   if (!SKY.data) { if (!SKY.loading) loadSky(); return ""; }
+  loadWeather();
   const sites = visibleSkySites(); if (!sites.length) return "";
   const m = sites[0].nights[0].moon;
   return `<a class="card tile" href="#/sky" style="color:inherit;text-decoration:none"><div class="label">Tonight</div>
     <div style="display:flex;align-items:center;gap:10px;margin-top:4px">${moonIcon(m.illumination, m.waxing, 30)}
       <div style="font-size:13px"><b>${Math.round(m.illumination * 100)}% ${esc(m.phase.toLowerCase())}</b></div></div>
-    <div class="detail">${sites.map((s) => { const n = s.nights[0]; return `${esc(s.name.split(/[ ,(]/)[0])}: ${n.moonless_hours.toFixed(1)} h dark, no Moon${n.windows[0] ? ` from ${hm(n.windows[0][0])}` : ""}`; }).join("<br>")}</div></a>`;
+    <div class="detail">${sites.map((s) => { const n = s.nights[0], x = wxNight(s.tag, n);
+      return `${esc(s.name.split(/[ ,(]/)[0])}: ${n.moonless_hours.toFixed(1)} h dark, no Moon${n.windows[0] ? ` from ${hm(n.windows[0][0])}` : ""}${x ? `, ${wxCloudWord(x.cloud).toLowerCase()} (${Math.round(x.cloud)}% cloud)` : ""}`; }).join("<br>")}</div></a>`;
 }
