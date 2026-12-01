@@ -55,6 +55,7 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
 CONFIG = os.path.expanduser("~/.config/astro-tools/config")
 SETTINGS = os.path.expanduser("~/.config/astro-tools/dashboard.json")   # the dashboard's own settings
 SCAN_TTL = 10.0          # seconds a scan is reused before the folders are read again
+COPY_SCAN_TTL = 300.0    # --backup-copy: a network share that only changes after a backup
 RENDER_SLOTS = threading.BoundedSemaphore(2)   # large TIFF/FITS reads: keep the disk from thrashing
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
@@ -70,6 +71,9 @@ class State:
         self.token = secrets.token_urlsafe(32)
         self.hosts = set()
         self.ts_users = set()
+        self.backup_copy = False      # serving the backup copy: read-only, no backup/pipeline status
+        self.scan_ttl = SCAN_TTL
+        self.refreshing = False
         self.settings_path = SETTINGS
         self.settings = {}
         self.weather = weather.Weather(os.path.join(CACHE, "weather"))
@@ -103,15 +107,32 @@ class State:
             self.save_settings()
             self.at = 0.0
 
+    def _scan(self):
+        active = self.jobs.backup_active() if self.jobs and not self.backup_copy else False
+        data = archive_index.scan(self.archive, self.work, self.nas, active,
+                                  tuple(self.settings.get("retired_destinations", [])))
+        return data, json.dumps(data, separators=(",", ":")).encode()
+
     def snapshot(self, force=False):
+        """The archive as JSON. With --backup-copy a stale scan is served while a new one runs in the background
+        (reading a network share takes seconds); otherwise the folders are read again when the scan is stale."""
         with self.lock:
-            if force or self.body is None or time.time() - self.at > SCAN_TTL:
-                active = self.jobs.backup_active() if self.jobs else False
-                self.data = archive_index.scan(self.archive, self.work, self.nas, active,
-                                               tuple(self.settings.get("retired_destinations", [])))
-                self.body = json.dumps(self.data, separators=(",", ":")).encode()
+            stale = self.body is None or time.time() - self.at > self.scan_ttl
+            if force or self.body is None or (stale and not self.backup_copy):
+                self.data, self.body = self._scan()
                 self.at = time.time()
+            elif stale and not self.refreshing:
+                self.refreshing = True
+                threading.Thread(target=self._refresh, daemon=True).start()
             return self.body
+
+    def _refresh(self):
+        try:
+            data, body = self._scan()
+            with self.lock:
+                self.data, self.body, self.at = data, body, time.time()
+        finally:
+            self.refreshing = False
 
     def current(self):
         self.snapshot()
@@ -346,7 +367,8 @@ class Handler(BaseHTTPRequestHandler):
         """The page, with the command token only when commands are on (a read-only page never gets it)."""
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as fh:
             html = fh.read().replace('content="__ASTRO_TOKEN__"', 'content="%s"' % (self.state.token if self.state.actions else ""))
-        html = html.replace('content="__ASTRO_MODE__"', 'content="%s"' % ("full" if self.state.actions else "read-only"))
+        mode = "full" if self.state.actions else "copy" if self.state.backup_copy else "read-only"
+        html = html.replace('content="__ASTRO_MODE__"', 'content="%s"' % mode)
         self.send(200, html.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def static(self, rel):
@@ -459,15 +481,21 @@ def main(argv=None):
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="also answer to this host name, for a reverse proxy in front (e.g. the machine's tailnet name "
                          "with tailscale serve); switches commands off unless --allow-remote-actions")
+    ap.add_argument("--backup-copy", action="store_true",
+                    help="the archive is a backup copy (e.g. the NAS's, mounted read-only): read-only, without "
+                         "backup and pipeline status, re-read every %d minutes in the background" % (COPY_SCAN_TTL // 60))
     ap.add_argument("--tailscale-user", action="append", default=[], metavar="LOGIN",
                     help="only answer requests that Tailscale Serve marks as from this tailnet login (repeatable)")
     a = ap.parse_args(argv)
     if not a.archive or not os.path.isdir(os.path.join(a.archive, "Targets")):
         sys.exit("Archive not found at %s (no Targets/ folder). Set ASTRO_ARCHIVE or use --archive." % a.archive)
     local = a.host in LOOPBACK and not a.allow_host
-    actions = not a.read_only and (local or a.allow_remote_actions)
+    actions = not a.read_only and not a.backup_copy and (local or a.allow_remote_actions)
     Handler.state = make_state(a.archive, conf.get("ASTRO_WORK"), conf.get("ASTRO_NAS"), a.host, a.port, actions,
                                (conf.get("ASTRO_FETCH") or "").split(), a.allow_host, a.tailscale_user)
+    if a.backup_copy:
+        Handler.state.backup_copy = True
+        Handler.state.scan_ttl = COPY_SCAN_TTL
     Handler.state.snapshot()
     httpd = ThreadingHTTPServer((a.host, a.port), Handler)
     httpd.daemon_threads = True

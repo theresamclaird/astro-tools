@@ -1,9 +1,17 @@
 "use strict";
 /* Running the astro-tools commands from the dashboard. Loaded before app.js; uses its helpers at call time. */
 
-/* A read-only dashboard (--read-only, or shared with --allow-host) says so in the page: no commands, no Jobs tab. */
-const READ_ONLY = ((document.querySelector('meta[name="astro-mode"]') || {}).content || "") === "read-only";
+/* A read-only dashboard (--read-only, or shared with --allow-host) says so in the page: no commands, no Jobs tab.
+   "copy" (--backup-copy) is read-only over the backup copy of the archive: no backup or pipeline status either. */
+const VIEW_MODE = (document.querySelector('meta[name="astro-mode"]') || {}).content || "full";
+const READ_ONLY = VIEW_MODE === "read-only" || VIEW_MODE === "copy";
+const BACKUP_COPY = VIEW_MODE === "copy";
 if (READ_ONLY) document.documentElement.classList.add("read-only");
+if (BACKUP_COPY) {
+  document.documentElement.classList.add("backup-copy");
+  const b = document.getElementById("ro-badge");
+  if (b) { b.textContent = "Backup copy"; b.title = "Read-only, from the backup of the archive: new nights and images appear after the next astro-backup"; }
+}
 const JOBS = { list: [], enabled: !READ_ONLY, options: null, optSig: "", runningId: null, timer: null, viewer: null };
 const TOKEN = (document.querySelector('meta[name="astro-token"]') || {}).content || "";
 const JOB_NAMES = { clean: "astro-clean", fetch: "astro-fetch", ingest: "astro-ingest", backup: "astro-backup", stack: "astro-stack", nightly: "astro-nightly" };

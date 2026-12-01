@@ -200,7 +200,7 @@ function render() {
   else if (r.name === "jobs" && !READ_ONLY) html += r.arg ? renderJob(r.arg) : renderJobs();
   else if (r.name === "sky") html += renderSky();
   else if (r.name === "sessions") html += renderSessions();
-  else if (r.name === "backups") html += renderBackups();
+  else if (r.name === "backups" && !BACKUP_COPY) html += renderBackups();
   else html += renderOverview();
   app.innerHTML = html;
   lastPage = `${r.name}/${r.arg || ""}`;
@@ -233,7 +233,7 @@ function renderOverview() {
   const arch = S.data.disks[0];
   const scope = S.site === "all" ? "all sites" : siteName(S.site === "home" ? "" : S.site);
   return `
-  <div class="page-head"><div><h1>Overview</h1><div class="sub">Everything in <span class="mono">${esc(S.data.archive)}</span> · ${esc(scope)}</div></div></div>
+  <div class="page-head"><div><h1>Overview</h1><div class="sub">${BACKUP_COPY ? "Everything in the last backup of the archive" : `Everything in <span class="mono">${esc(S.data.archive)}</span>`} · ${esc(scope)}</div></div></div>
   <div class="tiles">
     <div class="card tile hero"><div class="label">Integration time</div>
       <div class="value">${fmtH(st.seconds)}<small>hours</small></div>
@@ -244,10 +244,10 @@ function renderOverview() {
     <div class="card tile"><div class="label">Latest session</div>
       <div class="value" style="font-size:20px">${lastSess ? fmtDate(lastSess.night, { month: "short", day: "numeric" }) : "–"}</div>
       <div class="detail">${lastSess ? `<a href="#/target/${encodeURIComponent(lastSess.t.id)}">${esc(lastSess.t.label)}</a> · ${fmtH(lastSess.seconds)} h · ${esc(siteName(lastSess.site))}` : ""}</div></div>
-    <div class="card tile"><div class="label">Backup</div><div class="value" style="font-size:16px;margin-top:8px">${status(bk.level, bk.text)}</div>
-      <div class="detail"><a href="#/backups">${esc(bk.detail)}</a></div></div>
+    ${BACKUP_COPY ? "" : `<div class="card tile"><div class="label">Backup</div><div class="value" style="font-size:16px;margin-top:8px">${status(bk.level, bk.text)}</div>
+      <div class="detail"><a href="#/backups">${esc(bk.detail)}</a></div></div>`}
     ${skyTileHTML()}
-    ${arch ? `<div class="card tile"><div class="label">Archive drive</div><div class="value" style="font-size:20px">${fmtBytes(arch.free)} <small>free</small></div>
+    ${arch && !BACKUP_COPY ? `<div class="card tile"><div class="label">Archive drive</div><div class="value" style="font-size:20px">${fmtBytes(arch.free)} <small>free</small></div>
       <div class="meter ${arch.used / arch.total > 0.85 ? "warn" : ""}" style="margin-top:8px" role="img" aria-label="${Math.round(arch.used / arch.total * 100)}% used"><span style="width:${(arch.used / arch.total * 100).toFixed(1)}%"></span></div>
       <div class="detail">${fmtBytes(arch.used)} of ${fmtBytes(arch.total)} used</div></div>` : ""}
   </div>
@@ -499,9 +499,9 @@ function renderTarget(id) {
     <div class="card tile"><div class="label">Light frames</div><div class="value">${fmtInt(st.frames)}</div><div class="detail">${fmtBytes(st.bytes)}</div></div>
     <div class="card tile"><div class="label">Images</div><div class="value">${t.products.filter((p) => p.kind !== "seestar").length}</div>
       <div class="detail">${t.products.filter((p) => p.kind === "seestar").length} Seestar stacks</div></div>
-    <div class="card tile"><div class="label">Backup</div><div class="value" style="font-size:16px;margin-top:8px">
+    ${BACKUP_COPY ? "" : `<div class="card tile"><div class="label">Backup</div><div class="value" style="font-size:16px;margin-top:8px">
       ${backedAll ? status("good", "Backed up") : status("warning", "Not all backed up")}</div>
-      <div class="detail">to ${esc(destName(S.data.backup_primary))}</div></div>
+      <div class="detail">to ${esc(destName(S.data.backup_primary))}</div></div>`}
   </div>
   ${t.sessions.length ? `<div class="split">
     <div class="card"><div class="card-head"><h2>Integration over time</h2><span class="spacer"></span>${legendHTML(sitesWithData().filter((s) => sites.includes(s.tag) && inSite(s.tag)))}</div>
@@ -582,7 +582,7 @@ function sessionsTableHTML(sessions, id, withTarget) {
   const so = S.sort[id] || { key: "night", dir: -1 };
   const cols = [
     ["night", "Night"], ...(withTarget ? [["target", "Target"]] : []), ["site", "Site"], ["setup", "Scope · filter"],
-    ["frames", "Frames", "r"], ["exposure", "Exposures", "r"], ["seconds", "Hours", "r"], ["bytes", "Size", "r"], ["backed_up", "Backup"],
+    ["frames", "Frames", "r"], ["exposure", "Exposures", "r"], ["seconds", "Hours", "r"], ["bytes", "Size", "r"], ...(BACKUP_COPY ? [] : [["backed_up", "Backup"]]),
   ];
   const val = (s, k) => k === "target" ? s.t.label : k === "site" ? siteName(s.site) : k === "setup" ? `${s.scope} ${s.filter}` :
     k === "exposure" ? Object.keys(s.exposures).join(",") : s[k];
@@ -603,7 +603,7 @@ function sessionsTableHTML(sessions, id, withTarget) {
       <td class="r nowrap">${Object.entries(s.exposures).map(([e, n]) => `${fmtInt(n)}×${e}s`).join(" ")}</td>
       <td class="r"><b>${fmtH(s.seconds, 2)}</b></td>
       <td class="r nowrap">${fmtBytes(s.bytes)}</td>
-      <td>${s.backed_up ? status("good", "Yes") : status("warning", "Not yet")}</td></tr>`).join("")}</tbody></table></div>`;
+      ${BACKUP_COPY ? "" : `<td>${s.backed_up ? status("good", "Yes") : status("warning", "Not yet")}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function renderSessions() {
@@ -756,7 +756,7 @@ function openProduct(t, pid) {
         <h3>File</h3><div class="mono" id="o-file" style="word-break:break-all"></div>
         <h3>Folder</h3><div class="mono" style="word-break:break-all">${esc(S.data.archive)}/${esc(p.images[0].path.split("/").slice(0, -1).join("/"))}</div>
         ${p.readme ? `<h3>README</h3><a href="${fileURL(p.readme)}" target="_blank">README.txt</a>` : ""}
-        <h3>Backup</h3>${p.backed_up ? status("good", "In the last backup") : status("warning", "Not yet backed up")}
+        ${BACKUP_COPY ? "" : `<h3>Backup</h3>${p.backed_up ? status("good", "In the last backup") : status("warning", "Not yet backed up")}`}
       </aside></div>`);
   const show = (i) => {
     idx = (i + p.images.length) % p.images.length;

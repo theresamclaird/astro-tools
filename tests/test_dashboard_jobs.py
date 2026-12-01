@@ -389,6 +389,29 @@ class ServerGuardTest(unittest.TestCase):
         finally:
             self.server.Handler.state = st
 
+    def test_backup_copy(self):
+        """--backup-copy: read-only page in "copy" mode; a stale scan is served while a new one runs."""
+        st = self.server.Handler.state
+        copy = self.server.make_state(st.archive, None, "nas:/x", "127.0.0.1", self.port, False)
+        copy.backup_copy, copy.scan_ttl = True, 300
+        self.server.Handler.state = copy
+        try:
+            self.assertIn(b'name="astro-mode" content="copy"', self.req("GET", "/")[1])
+            first = copy.snapshot()
+            os.makedirs(os.path.join(st.archive, "Targets", "M33", "raw"))
+            self.assertIs(copy.snapshot(), first)                       # fresh: no re-read
+            copy.at -= 301
+            self.assertIs(copy.snapshot(), first)                       # stale: served at once, refreshed behind
+            for _ in range(100):
+                if not copy.refreshing and copy.body is not first:
+                    break
+                time.sleep(0.05)
+            self.assertIn(b'"M33"', copy.snapshot())
+        finally:
+            self.server.Handler.state = st
+            os.rmdir(os.path.join(st.archive, "Targets", "M33", "raw"))
+            os.rmdir(os.path.join(st.archive, "Targets", "M33"))
+
     def test_full_page_mode(self):
         self.assertIn(b'name="astro-mode" content="full"', self.req("GET", "/")[1])
 

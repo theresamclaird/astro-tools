@@ -1,0 +1,25 @@
+# astro-dashboard as a read-only viewer of the NAS's backup copy of the archive, behind a reverse proxy.
+#
+#   ~/services/astro-dashboard/
+#     compose.yaml      <- this file
+#     astro-tools/      <- git clone https://github.com/theresamclaird/astro-tools.git
+#     cache/            <- previews, weather, satellite tiles (created on first start)
+#
+# The archive is mounted read-only on the host (e.g. SMB from the NAS at /mnt/astro-archive) and again
+# read-only into the container. Update: git -C astro-tools pull && docker compose up -d --build
+services:
+  astro-dashboard:
+    build:
+      context: ./astro-tools
+      dockerfile: tools/dashboard/Dockerfile
+    image: astro-dashboard:local
+    container_name: astro-dashboard
+    restart: unless-stopped
+    command: ["--allow-host", "astro.example.net"]      # the name the reverse proxy serves it as
+    environment:
+      TZ: America/Los_Angeles                           # time zone for a site without one in site-names.tsv
+    volumes:
+      - /mnt/astro-archive:/archive:ro
+      - ./cache:/cache
+    ports:
+      - "127.0.0.1:8790:8765"                           # only the reverse proxy on this host reaches it

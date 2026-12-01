@@ -368,3 +368,4 @@ table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
   border-radius: 999px; padding: 1px 8px; }
 .read-only .ro-badge { display: inline-block; }
 .read-only nav.main a[data-nav="jobs"], .read-only #job-pill { display: none !important; }
+.backup-copy nav.main a[data-nav="backups"] { display: none !important; }

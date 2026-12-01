@@ -610,6 +610,29 @@ must be on for the tailnet). `tailscale serve status` shows the setting and
 `sudo tailscale serve --https=443 off` removes it. The page works on phones:
 charts scale, and the forecast shows two days on narrow screens.
 
+**Hosting a viewer elsewhere (Docker, from the NAS's backup copy).** To keep
+the read-only view up when the archive computer is off, run it in a container
+on a server, reading the backup copy on the NAS. `--backup-copy` makes it
+read-only, leaves out the Backups & pipeline page and backup status (the copy
+has no backup logs, stack queue or `incoming/`), and re-reads the share every
+5 minutes in the background. New nights and images appear after the next
+`astro-backup`. Mount the share read-only (here SMB, with a NAS user that only
+has read access), then use `tools/dashboard/compose.example.yaml`:
+
+```
+# /etc/fstab (credentials file: username=..., password=..., mode 600, owned by root)
+//nas.example.net/homes/you/Astrophotography /mnt/astro-archive cifs ro,credentials=/etc/cifs-astro,uid=1000,gid=1000,vers=3.0,soft,_netdev,nofail 0 0
+
+mkdir -p ~/services/astro-dashboard && cd ~/services/astro-dashboard
+git clone https://github.com/theresamclaird/astro-tools.git
+cp astro-tools/tools/dashboard/compose.example.yaml compose.yaml   # set --allow-host to your name
+docker compose up -d --build
+```
+
+and point the reverse proxy at it, e.g. Caddy:
+`astro.example.net { reverse_proxy 127.0.0.1:8790 }`. Update with
+`git -C astro-tools pull && docker compose up -d --build`.
+
 ### Mosaics
 
 There are two ways to turn a Seestar mosaic into an image:
