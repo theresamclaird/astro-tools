@@ -332,7 +332,6 @@ span.type-badge { cursor: default; }
 .type-badge.bb { background: var(--surface-1); }
 table.plan-table td { vertical-align: top; }
 table.plan-table tr.sel td { background: var(--surface-2); }
-table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
 .planner-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 @media (max-width: 900px) { .planner-settings { grid-template-columns: 1fr; } }
 .planner-settings h3 { font-size: 13px; margin: 0 0 8px; }
@@ -350,7 +349,7 @@ table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
 .wx-ramp { display: inline-block; width: 64px; height: 10px; border-radius: 3px;
   background: linear-gradient(90deg, #0d366b, #2a78d6, #86b6ef, #cde2fb); }
 .wx-col { fill: none; stroke: var(--text-primary); stroke-width: 1.5; }
-.wx-panels { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; margin-top: 14px; align-items: start; }
+.wx-panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 14px; align-items: start; }
 @media (max-width: 900px) { .wx-panels { grid-template-columns: 1fr; } }
 .wx-sat-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .wx-time { font-size: 12.5px; color: var(--text-secondary); }
@@ -359,6 +358,8 @@ table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
 .wx-slider { width: 100%; margin: 6px 0 2px; }
 .wx-fig { margin: 0; }
 .wx-fig img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.wx-radar .wx-sat-head { min-height: 34px; }          /* as tall as the satellite's row of layer buttons */
+.wx-radar img { width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: var(--surface-2); }   /* the satellite view's frame */
 .wx-fig figcaption { font-size: 12px; color: var(--text-muted); margin-top: 6px; }
 .wx-csc { margin-top: 14px; overflow-x: auto; }
 .wx-csc img { max-width: none; }
@@ -369,3 +370,6 @@ table.plan-table tr.switch td { border-top: 2px solid var(--text-secondary); }
 .read-only .ro-badge { display: inline-block; }
 .read-only nav.main a[data-nav="jobs"], .read-only #job-pill { display: none !important; }
 .backup-copy nav.main a[data-nav="backups"] { display: none !important; }
+.plan-steps { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
+.plan-step { width: 200px; }
+.plan-arrow { color: var(--text-muted); padding-top: 1px; }

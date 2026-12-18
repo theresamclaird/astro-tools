@@ -514,14 +514,18 @@ they would from a terminal.
   sky twice as bright counts as half. Broadband targets (galaxies, IR-cut) take
   the full moonlight; LP targets (emission nebulae through the dual-band filter)
   a fraction of it. A target's type comes from the filters used on it and can be
-  switched with a click. For each night and site the planner suggests a primary
-  target, your highest-ranked broadband target that reaches 80% of its moonless
-  value, else your highest-ranked LP target, and a secondary for the dark time
-  left, with time windows and the reason. The ranked target list, the 80%
-  threshold, the LP filter's moonlight factor and each site's darkness can be
-  changed on the page (kept in the browser); a site's darkness (SQM) can also be
-  given as a fourth column of `_tools/site-names.tsv`. A darker site makes the
-  Moon matter more: from a suburban sky, broadband targets are rarely held back.
+  switched with a click. For each night and site the planner splits the night
+  into up to three stretches of at least an hour, one target each, in time
+  order: broadband where one of your broadband targets reaches 80% of its
+  moonless value (so moonless dark goes to galaxies), LP while the Moon is up,
+  and your ranking breaking ties (each place down the list costs a target 6%).
+  A change of target has to earn 0.4 equivalent hours, and each change is
+  explained (the Moon setting or rising, a target dropping below 30°). The
+  ranked target list, the 80% threshold, the LP filter's moonlight factor and
+  each site's darkness can be changed on the page (kept in the browser); a
+  site's darkness (SQM) can also be given as a fourth column of
+  `_tools/site-names.tsv`. A darker site makes the Moon matter more: from a
+  suburban sky, broadband targets are rarely held back.
 - **Weather** (on the Sky page), per site, from free sources with no keys:
   an hourly forecast for the next four days in the style of a Clear Sky Chart
   (total, high, mid and low cloud, chance of rain, humidity, wind; darker is

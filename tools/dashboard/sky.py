@@ -201,58 +201,138 @@ def _runs(flags):
     return out
 
 
-def plan_night(times, effs, ids, types, threshold=SWITCH, labels=None):
-    """Suggest a primary and a secondary target for one night.
+MAX_STEPS = 3               # targets in one night's plan, at most
+MIN_BLOCK_H = 1.0           # shortest stretch the planner gives a target
+SWITCH_COST = 0.4           # equivalent hours a change of target has to earn (slew, plate solve, new framing)
+LP_IN_DARK = 0.7            # an LP target's worth in a moment that is good for broadband: save that dark for broadband
+RANK_STEP = 0.06            # each place down your priority list costs a target this share of its value
+POOL = 6                    # candidates the planner combines (the most valuable of your list that night)
+
+
+def plan_night(times, effs, ids, types, threshold=SWITCH, labels=None, moon_up=None):
+    """Split one night into up to MAX_STEPS stretches, each with one target, in time order.
 
     effs: id -> per-moment efficiency (0 when the target is below 30 deg or it is not dark), by the target's type.
-    ids are in priority order. The primary is the first broadband target that reaches `threshold` of its moonless
-    value, else the first LP target worth MIN_EQ hours; the secondary is the first of the rest with at least an hour
-    (else the best) in the dark time the primary leaves."""
+    ids are in priority order. Each moment is worth the target's efficiency, less RANK_STEP per place down the list;
+    an LP target is worth only LP_IN_DARK of that while one of your broadband targets is up and at `threshold` of its
+    moonless value, so moonless dark goes to broadband and moonlit time to LP. Each stretch lasts at least
+    MIN_BLOCK_H and every change of target costs SWITCH_COST, so the plan changes target only when it pays.
+    moon_up: per-moment flags, used only to explain the plan."""
     step_h = STEP_MIN / 60
     name = lambda i: (labels or {}).get(i, i)
     cand = [i for i in ids if i in effs]
     if not cand:
         return None
+    n = len(times)
     eq = {i: sum(effs[i]) * step_h for i in cand}
     potential = {i: sum(1 for e in effs[i] if e > 0) * step_h for i in cand}
     quality = {i: (eq[i] / potential[i]) if potential[i] else 0 for i in cand}
-    bb = [i for i in cand if types.get(i) != "lp" and potential[i] >= 1 and quality[i] >= threshold and eq[i] >= MIN_EQ]
-    lp = [i for i in cand if types.get(i) == "lp" and eq[i] >= MIN_EQ]
-    if bb:
-        primary = bb[0]
-        why = "broadband: %d%% of its moonless value" % round(quality[primary] * 100)
-    elif lp:
-        primary = lp[0]
-        best_bb = max((i for i in cand if types.get(i) != "lp" and potential[i] >= 1), key=lambda i: quality[i], default=None)
-        why = ("Moon too bright for broadband (%s: %d%%)" % (name(best_bb), round(quality[best_bb] * 100))) if best_bb else "LP target"
-    else:
-        rest = [i for i in cand if eq[i] >= MIN_EQ]
-        if not rest:
-            return {"primary": None, "secondary": None, "why": "no target gets %.1f equivalent hours" % MIN_EQ}
-        primary = max(rest, key=lambda i: eq[i])
-        why = "best available"
-    # The primary's window: its longest stretch worth imaging
-    runs = _runs([e >= WORTH for e in effs[primary]]) or _runs([e > 0 for e in effs[primary]])
-    a, b = max(runs, key=lambda r: sum(effs[primary][r[0]:r[1]]))
-    taken = set(range(a, b))
-    pick = lambda i, s, e: {"id": i, "type": types.get(i, "broadband"), "start": times[s].isoformat(),
-                            "end": times[min(e, len(times) - 1)].isoformat(),
-                            "eq_hours": round(sum(effs[i][s:e]) * step_h, 2), "quality": round(quality[i], 2)}
-    out = {"primary": pick(primary, a, b), "secondary": None, "why": why}
-    options = []                       # (target's priority, hours, id, start, end): its best stretch outside the primary
-    for rank, i in enumerate(cand):
-        if i == primary:
+    usable = [i for i in cand if eq[i] >= MIN_EQ]
+    if not usable:
+        return {"steps": [], "why": "no target gets %.1f equivalent hours" % MIN_EQ}
+    rank = {i: r for r, i in enumerate(cand)}
+    bb = [i for i in cand if types.get(i) != "lp"]
+    bb_good = [any(effs[i][k] >= threshold for i in bb) for k in range(n)]
+
+    def worth(i):
+        w = max(0.5, 1 - RANK_STEP * rank[i])
+        if types.get(i) == "lp":
+            return [e * w * (LP_IN_DARK if g else 1.0) for e, g in zip(effs[i], bb_good)]
+        return [e * w for e in effs[i]]
+
+    vals = {i: worth(i) for i in usable}
+    active = [k for k in range(n) if any(effs[i][k] > 0 for i in usable)]
+    lo, hi = active[0], active[-1] + 1
+    m = hi - lo
+    pool = sorted(usable, key=lambda i: (-sum(vals[i]), rank[i]))[:POOL]
+    P = {}
+    for i in pool:
+        acc, pre = 0.0, [0.0]
+        for v in vals[i][lo:hi]:
+            acc += v * step_h
+            pre.append(acc)
+        P[i] = pre
+    mb = min(m, max(1, round(MIN_BLOCK_H / step_h)))
+    NEG = float("-inf")
+
+    # f[t]: best worth of a sequence of stretches covering [0, t) and ending with its last target; back[t]: where
+    # that last stretch starts. Sequences grow one target at a time, never repeating one.
+    best, layer = None, []
+    for a in pool:
+        f = [P[a][t] if t >= mb else NEG for t in range(m + 1)]
+        layer.append(((a,), f, [None]))
+    for depth in range(1, MAX_STEPS + 1):
+        nxt = []
+        for seq, f, backs in layer:
+            score = f[m] - SWITCH_COST * (len(seq) - 1)
+            if f[m] > NEG and (best is None or score > best[0] + 1e-9):
+                best = (score, seq, f, backs)
+            if depth == MAX_STEPS:
+                continue
+            for b in pool:
+                if b in seq:
+                    continue
+                g, gs, nf, back = NEG, None, [NEG] * (m + 1), [None] * (m + 1)
+                for t in range(mb, m + 1):
+                    s = t - mb
+                    if f[s] > NEG and f[s] - P[b][s] > g:
+                        g, gs = f[s] - P[b][s], s
+                    if gs is not None:
+                        nf[t], back[t] = g + P[b][t], gs
+                nxt.append((seq + (b,), nf, backs + [back]))
+        layer = nxt
+    _, seq, _, backs = best
+    cuts, t = [m], m
+    for k in range(len(seq) - 1, 0, -1):
+        t = backs[k][t]
+        cuts.append(t)
+    cuts.append(0)
+    cuts.reverse()
+
+    steps = []
+    for k, i in enumerate(seq):
+        s, e = lo + cuts[k], lo + cuts[k + 1]
+        on = [x for x in range(s, e) if effs[i][x] > 0]
+        if not on:
             continue
-        free = [e if k not in taken else 0 for k, e in enumerate(effs[i])]
-        stretches = [(sum(free[s:e]) * step_h, s, e) for s, e in _runs([x >= WORTH for x in free])]
-        if stretches:
-            v, s, e = max(stretches)
-            if v >= MIN_EQ:
-                options.append((rank, v, i, s, e))
-    first = next((o for o in options if o[1] >= 1.0), None) or max(options, key=lambda o: o[1], default=None)
-    if first:
-        out["secondary"] = pick(first[2], first[3], first[4])
-    return out
+        s, e = on[0], on[-1] + 1
+        h = sum(effs[i][s:e]) * step_h
+        if h < MIN_EQ:
+            continue
+        steps.append({"id": i, "type": types.get(i, "broadband"), "start": times[s].isoformat(),
+                      "end": times[min(e, n - 1)].isoformat(), "eq_hours": round(h, 2),
+                      "quality": round(quality[i], 2), "_s": s, "_e": e})
+
+    # Why: a lone target is explained by the Moon; each change of target by what caused it
+    kinds = [x["type"] == "lp" for x in steps]
+    best_bb = max((i for i in bb if potential[i] >= 1), key=lambda i: quality[i], default=None)
+    near = round(0.75 / step_h)          # a cause within 45 minutes of the change explains it
+    hm = lambda k: times[min(k, n - 1)].strftime("%I:%M %p").lstrip("0")
+
+    def because(x, y):
+        k = y["_s"]
+        if moon_up is not None:
+            for j in range(max(1, k - near), min(n, k + near + 1)):
+                if moon_up[j] != moon_up[j - 1]:
+                    return "%s as the Moon %s (%s)" % (name(y["id"]), "rises" if moon_up[j] else "sets", hm(j))
+        if x["_e"] >= k - 1 and x["_e"] < n and effs[x["id"]][x["_e"]] == 0:
+            return "%s as %s drops below %d°" % (name(y["id"]), name(x["id"]), GOOD_ALT)
+        if k > 0 and effs[y["id"]][k - 1] == 0:
+            return "%s once it climbs above %d°" % (name(y["id"]), GOOD_ALT)
+        return "%s, better placed from %s" % (name(y["id"]), hm(k))
+
+    if not steps:
+        why = "no target gets %.1f equivalent hours" % MIN_EQ
+    elif len(steps) > 1:
+        why = "; ".join(("then " if k else "Switch to ") + because(x, y) for k, (x, y) in enumerate(zip(steps, steps[1:])))
+    elif kinds[0]:
+        why = ("Moon too bright for broadband (%s: %d%%)" % (name(best_bb), round(quality[best_bb] * 100))) if best_bb \
+            else "LP target"
+    else:
+        why = "broadband: %d%% of its moonless value" % round(steps[0]["quality"] * 100)
+    for x in steps:
+        del x["_s"], x["_e"]
+    return {"steps": steps, "why": why}
 
 
 def night(site, date, targets, sqm=None, lp_moon=LP_MOON, plan_ids=(), types=None, threshold=SWITCH):
@@ -346,7 +426,8 @@ def night(site, date, targets, sqm=None, lp_moon=LP_MOON, plan_ids=(), types=Non
                  "events": moon_events},
         "sqm": sqm, "targets": tgt,
         "plan": plan_night(times, effs, list(plan_ids), types, threshold,
-                           {t["id"]: t.get("label", t["id"]) for t in targets}) if plan_ids else None,
+                           {t["id"]: t.get("label", t["id"]) for t in targets},
+                           [m > -0.583 for m in moon]) if plan_ids else None,
     }
 
 

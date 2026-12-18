@@ -93,20 +93,41 @@ class SkyTest(unittest.TestCase):
     def test_plan_rules(self):
         times = [datetime.datetime(2026, 12, 1, 18, tzinfo=UTC) + datetime.timedelta(minutes=5 * i) for i in range(120)]
         on = lambda a, b, v: [v if a <= i < b else 0.0 for i in range(120)]
+        ids = lambda p: [x["id"] for x in p["steps"]]
         effs = {"GAL": on(0, 70, 0.95), "NEB": on(0, 110, 0.9), "WINTER": on(60, 120, 0.9)}
         types = {"GAL": "broadband", "NEB": "lp", "WINTER": "lp"}
         p = sky.plan_night(times, effs, ["NEB", "GAL", "WINTER"], types, 0.8, {"GAL": "Galaxy"})
-        self.assertEqual(p["primary"]["id"], "GAL")             # broadband first when good enough, whatever its rank
-        self.assertEqual(p["secondary"]["id"], "NEB")           # then the highest-ranked target with an hour left
+        self.assertEqual(ids(p), ["GAL", "WINTER"])             # dark sky goes to broadband, whatever its rank; then
+        self.assertEqual(p["steps"][0]["end"], p["steps"][1]["start"])     # WINTER's 4 h beat NEB's 3 h ranked higher
+        self.assertIn("Galaxy drops below 30", p["why"])
         effs["GAL"] = on(0, 70, 0.5)                            # a bright Moon: 50% of its moonless value
         p = sky.plan_night(times, effs, ["WINTER", "NEB", "GAL"], types, 0.8, {"GAL": "Galaxy"})
-        self.assertEqual(p["primary"]["id"], "WINTER")          # the highest-ranked LP target
-        self.assertIn("Galaxy: 50%", p["why"])
-        self.assertEqual(p["secondary"]["id"], "NEB")           # before WINTER rises
-        self.assertLessEqual(p["secondary"]["end"], p["primary"]["start"])
+        self.assertEqual(ids(p), ["NEB", "WINTER"])             # LP all night: NEB until WINTER is up
         self.assertIsNone(sky.plan_night(times, effs, ["NOPE"], types))
-        empty = sky.plan_night(times, {"GAL": [0.0] * 120}, ["GAL"], types)
-        self.assertIsNone(empty["primary"])
+        self.assertEqual(sky.plan_night(times, {"GAL": [0.0] * 120}, ["GAL"], types)["steps"], [])
+
+    def test_plan_follows_the_moon(self):
+        # The Moon sets halfway through; a nebula and a galaxy are both up all night
+        times = [datetime.datetime(2026, 12, 1, 18, tzinfo=UTC) + datetime.timedelta(minutes=5 * i) for i in range(120)]
+        on = lambda a, b, v: [v if a <= i < b else 0.0 for i in range(120)]
+        moon = [i < 60 for i in range(120)]
+        effs = {"NEB": [0.9] * 120, "GAL": [0.3 if m else 0.97 for m in moon]}
+        types = {"NEB": "lp", "GAL": "broadband"}
+        p = sky.plan_night(times, effs, ["NEB", "GAL"], types, 0.8, {"GAL": "Galaxy", "NEB": "Nebula"}, moon)
+        self.assertEqual([x["id"] for x in p["steps"]], ["NEB", "GAL"])
+        self.assertEqual(p["steps"][1]["start"], times[60].isoformat())     # switch as the Moon sets
+        self.assertIn("as the Moon sets", p["why"])
+        # A Moon that rises halfway: the galaxy first
+        effs = {"NEB": [0.9] * 120, "GAL": [0.97 if not m else 0.3 for m in moon[::-1]]}
+        p = sky.plan_night(times, effs, ["NEB", "GAL"], types, 0.8, None, moon[::-1])
+        self.assertEqual([x["id"] for x in p["steps"]], ["GAL", "NEB"])
+        # Never more than three targets, and a short dip does not earn a switch
+        effs = {k: [0.9] * 120 for k in "ABCDE"}
+        effs["E"] = [1.0 if 30 <= i < 36 else 0.5 for i in range(120)]
+        p = sky.plan_night(times, effs, list("ABCDE"), {k: "lp" for k in "ABCDE"})
+        self.assertEqual([x["id"] for x in p["steps"]], ["A"])
+        self.assertLessEqual(len(sky.plan_night(times, {k: on(24 * j, 24 * j + 24, 0.9) for j, k in enumerate("ABCDE")},
+                                                list("ABCDE"), {})["steps"]), 3)
 
     def test_separation(self):
         self.assertAlmostEqual(sky.separation(10, 20, 10, 20), 0, places=6)

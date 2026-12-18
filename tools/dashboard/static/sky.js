@@ -124,22 +124,24 @@ function renderSky() {
 const typeBadge = (t) => `<span class="type-badge ${t === "lp" ? "lp" : "bb"}">${t === "lp" ? "LP" : "Broadband"}</span>`;
 const planPart = (x) => x ? `<b>${esc(skyTarget(x.id).label)}</b> ${typeBadge(x.type)}<div class="muted nowrap" style="font-size:12px">${hm(x.start)} – ${hm(x.end)} · ${x.eq_hours.toFixed(1)} eq h</div>` : `<span class="muted">–</span>`;
 
+const planSteps = (p) => (p && p.steps) || [];
+const planStepsHTML = (p) => { const st = planSteps(p);
+  return st.length ? `<div class="plan-steps">${st.map((x, k) => `${k ? `<span class="plan-arrow" aria-hidden="true">→</span>` : ""}<div class="plan-step">${planPart(x)}</div>`).join("")}</div>` : `<span class="muted">–</span>`; };
+
 function planCardHTML(s) {
   const nights = s.nights.filter((n) => n.plan);
   if (!nights.length) return "";
   const sel = SKY.date || s.tonight;
   return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Suggested plan · ${esc(s.name)}</h2>
-      <span class="muted" style="font-size:12.5px">primary: your highest-ranked broadband target at ${Math.round(SKY.data.planner.threshold * 100)}%+ of its moonless value, else your highest-ranked LP target</span>
+      <span class="muted" style="font-size:12.5px">up to three targets a night, in time order: broadband in dark sky (${Math.round(SKY.data.planner.threshold * 100)}%+ of its moonless value), LP while the Moon is up, your ranking breaking ties</span>
       <span class="spacer"></span>${nights.length > 10 ? `<button class="link-btn" data-planmore="${esc(siteKey(s.tag))}">Show all nights</button>` : ""}</div>
-    <div class="card-body"><div class="table-wrap"><table class="plan-table"><thead><tr><th>Night</th><th>Moon</th><th title="Forecast cloud cover over astronomical dark (next week or so)">Clouds</th><th>Primary</th><th>Then</th><th>Why</th></tr></thead><tbody>${
-      nights.map((n, i) => { const p = n.plan;
-        const change = i > 0 && nights[i - 1].plan.primary && p.primary && nights[i - 1].plan.primary.type !== p.primary.type;
-        return `<tr class="${i >= 10 ? `plan-more-${esc(siteKey(s.tag))}` : ""} ${n.date === sel ? "sel" : ""} ${change ? "switch" : ""}" ${i >= 10 ? "hidden" : ""}>
+    <div class="card-body"><div class="table-wrap"><table class="plan-table"><thead><tr><th>Night</th><th>Moon</th><th title="Forecast cloud cover over astronomical dark (next week or so)">Clouds</th><th>Plan</th><th>Why</th></tr></thead><tbody>${
+      nights.map((n, i) => `<tr class="${i >= 10 ? `plan-more-${esc(siteKey(s.tag))}` : ""} ${n.date === sel ? "sel" : ""}" ${i >= 10 ? "hidden" : ""}>
           <td class="nowrap"><button class="link-btn" data-skynight="${n.date}">${fmtDay(n.date)}</button></td>
           <td class="nowrap">${moonIcon(n.moon.illumination, n.moon.waxing, 16)} ${Math.round(n.moon.illumination * 100)}%</td>
           <td>${wxPlanCell(s, n)}</td>
-          <td>${planPart(p.primary)}</td><td>${planPart(p.secondary)}</td>
-          <td class="secondary" style="font-size:12.5px">${change ? "<b>Switch:</b> " : ""}${esc(p.why)}</td></tr>`; }).join("")}</tbody></table></div></div></div>`;
+          <td>${planStepsHTML(n.plan)}</td>
+          <td class="secondary" style="font-size:12.5px">${esc(n.plan.why)}</td></tr>`).join("")}</tbody></table></div></div></div>`;
 }
 
 function plannerSettingsHTML(sites) {
@@ -192,7 +194,7 @@ function tonightCard(s) {
       <dt>Sun</dt><dd>sets ${hm(n.sunset)}, rises ${hm(n.sunrise)}</dd>
       <dt>Moon</dt><dd>${ev || "–"}</dd>
       <dt>Weather</dt><dd>${wxTonightHTML(s)}</dd>
-      ${n.plan && n.plan.primary ? `<dt>Suggested</dt><dd>${planPart(n.plan.primary)}${n.plan.secondary ? `<div style="margin-top:4px">then ${planPart(n.plan.secondary)}</div>` : ""}</dd>` : ""}</dl></div>`;
+      ${planSteps(n.plan).length ? `<dt>Suggested</dt><dd>${planSteps(n.plan).map((x, k) => `<div${k ? ' style="margin-top:4px"' : ""}>${k ? "then " : ""}${planPart(x)}</div>`).join("")}</dd>` : ""}</dl></div>`;
 }
 
 function skyNightsTableHTML(s) {
