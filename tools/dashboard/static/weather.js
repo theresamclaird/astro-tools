@@ -110,8 +110,9 @@ function wxCardHTML(s) {
         <div id="wx-tbl-${key}" hidden>${wxTableHTML(nights)}</div>` : `<div class="error-banner">No forecast${f.error ? `: ${esc(f.error)}` : ""}</div>`}
       <div class="wx-panels">
         ${w.satellite ? `<div class="wx-sat" id="wxsat-${key}" data-site="${esc(s.tag)}"></div>` : `<div class="muted">No geostationary satellite view of this site in NASA GIBS.</div>`}
-        ${w.radar ? `<figure class="wx-fig"><a href="${esc(w.radar.page)}" target="_blank" rel="noopener noreferrer"><img src="${esc(w.radar.loop)}" loading="lazy" alt="Radar loop from ${esc(w.radar.station)}"></a>
-          <figcaption>Radar ${esc(w.radar.station)}, last hour · <a href="${esc(w.radar.page)}" target="_blank" rel="noopener noreferrer">radar.weather.gov</a></figcaption></figure>` : ""}
+        ${w.radar ? `<figure class="wx-fig wx-radar"><div class="wx-sat-head"><b>Radar ${esc(w.radar.station)}</b><span class="wx-time">last hour</span></div>
+          <a href="${esc(w.radar.page)}" target="_blank" rel="noopener noreferrer"><img src="${esc(w.radar.loop)}" loading="lazy" alt="Radar loop from ${esc(w.radar.station)}"></a>
+          <figcaption>NOAA NWS loop · <a href="${esc(w.radar.page)}" target="_blank" rel="noopener noreferrer">radar.weather.gov</a></figcaption></figure>` : ""}
       </div>
       ${w.chart ? `<figure class="wx-fig wx-csc"><a href="${esc(w.chart.page)}" target="_blank" rel="noopener noreferrer"><img src="${esc(w.chart.image)}?c=${Math.floor(Date.now() / 36e5)}" loading="lazy" alt="Clear Sky Chart for ${esc(s.name)}"></a>
         <figcaption>Clear Sky Chart (cloud, transparency, seeing, darkness) by A. Danko · <a href="${esc(w.chart.page)}" target="_blank" rel="noopener noreferrer">cleardarksky.com</a></figcaption></figure>` : ""}
