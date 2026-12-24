@@ -27,13 +27,13 @@ All commands run on the Linux workstation (Ubuntu) unless noted; on macOS the dr
 | Backup drive | `/run/media/$USER/AstroBackup` | Second copy, an external drive; exFAT so a Mac can read it too |
 | NAS | `nas:/volume1/homes/youruser/Astrophotography` | Third copy, over SSH |
 | Seestar | Auto-detected `MyWorks` folder | Plug into a rear-panel USB port, not a hub |
-| Tools | `~/Projects/theresamclaird/astro-tools` | `git pull` updates every command |
+| Tools | `~/src/astro-tools` | `git pull` updates every command |
 
 Inside the archive, each target has `raw/<night>/` (light frames), `seestar-stacks/`, `processing/` (rebuildable working files, including `batch-masters/`) and `final/` (finished images).
 
 ### One-time setup
 
-- [ ] Clone and install: `git clone https://github.com/theresamclaird/astro-tools.git ~/Projects/theresamclaird/astro-tools && cd ~/Projects/theresamclaird/astro-tools && ./install.sh`
+- [ ] Clone and install: `git clone https://github.com/theresamclaird/astro-tools.git ~/src/astro-tools && cd ~/src/astro-tools && ./install.sh`
 - [ ] Make sure `~/.local/bin` is on the PATH in both `~/.bashrc` and `~/.zshrc`.
 - [ ] Edit `~/.config/astro-tools/config`: `ASTRO_ARCHIVE=/srv/wip/Astrophotography`, `ASTRO_WORK=/data/astro-work`, `ASTRO_NAS=nas:/volume1/homes/youruser/Astrophotography`. Leave `ASTRO_SOURCE` commented out so the Seestar is found automatically.
 - [ ] Install Siril 1.4+ from Flatpak (`flatpak install flathub org.siril.Siril`), not apt. Ubuntu's package is a release candidate the scripts reject.
@@ -126,7 +126,7 @@ If the NAS connection drops partway through a long run, the backup retries; if i
 
 `astro-frame-stats` measures every frame of one night and shows which frames a given filter would drop. Use it when choosing filter settings, not after every night. It only reads the archive.
 
-It was added after the other commands: after `git pull`, run `./install.sh` once in `~/Projects/theresamclaird/astro-tools` to add it and the plotting library.
+It was added after the other commands: after `git pull`, run `./install.sh` once in `~/src/astro-tools` to add it and the plotting library.
 
 1. Pick a night. A smaller one is faster for a first try: `2026-10-16` has 1,093 frames.
 2. Preview the space and where the report goes:
@@ -361,7 +361,7 @@ On the Mac: Finder → ⌘K → `smb://yourhost.local/astro`, save the password 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `command not found` in a new terminal or tmux | `~/.local/bin` isn't on the PATH in that shell | Add the PATH line to `~/.zshrc` and `~/.bashrc`; open a new terminal |
-| A new command is missing after `git pull` | Wrappers are made by the installer | Run `./install.sh` in `~/Projects/theresamclaird/astro-tools` |
+| A new command is missing after `git pull` | Wrappers are made by the installer | Run `./install.sh` in `~/src/astro-tools` |
 | Ingest stalls or stops after 20 failures | The Seestar's USB connection reset | Use a rear-panel USB port, not a hub; run `astro-ingest` again |
 | Ingest copies from the wrong place, or finds nothing | `ASTRO_SOURCE` set in the config | Comment it out so the Seestar is auto-detected |
 | Siril: `requires 1.4.0` fails | Ubuntu's apt Siril (1.4.0-rc2) is running | Remove the apt package; use the Flatpak |

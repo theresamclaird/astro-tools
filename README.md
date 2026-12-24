@@ -29,8 +29,8 @@ step. This README is the reference for each command.
 ## Install
 
 ```bash
-git clone git@github.com:theresamclaird/astro-tools.git ~/Projects/theresamclaird/astro-tools
-cd ~/Projects/theresamclaird/astro-tools
+git clone git@github.com:theresamclaird/astro-tools.git ~/src/astro-tools
+cd ~/src/astro-tools
 ./install.sh
 ```
 
