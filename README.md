@@ -395,8 +395,10 @@ at the end; delete it when you're done.
 ### astro-process
 
 ```
-astro-process TARGET [RUN] [--crop X,Y,W,H] [--sensor S] [--filter F] [--whiteref W]
-              [--bg-degree N] [--sky 0.10] [--saturation 0.5] [--no-sxt] [--dry-run]
+astro-process TARGET [RUN] [--crop X,Y,W,H | --crop deep] [--sensor S] [--filter F]
+              [--whiteref W] [--bg-degree N] [--sky 0.10] [--saturation 0.5]
+              [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
+              [--desat-cyan A] [--no-sxt] [--dry-run]
 ```
 
 Automates the Siril half of processing (Step 5 in [PIPELINE.md](PIPELINE.md)) so
@@ -423,6 +425,29 @@ the empty mosaic edges; background samples are placed automatically, which can
 be fooled by a very large galaxy. Treat the result as a starting point: open
 `07_stretched` or `08_final` in Siril to fine-tune, or crop by hand and pass
 `--crop`.
+
+The SPCC sensor comes from the scope named in the stack's header: S30 Pro (Siril
+calls it `Sony IMX585`), S30, S50 Pro or S50. `--sensor` overrides it.
+
+**Dual-band mode** turns on by itself for stacks shot through the LP filter (`FILTER`
+is `LP` in the header, or the run name ends in `_LP`). Nebula often fills these
+fields, so there is little real sky to measure:
+
+- **background:** a plane fitted only to dark patches with no excess Hα. Siril's
+  automatic samples land on faint nebula and subtract it;
+- **colour:** SPCC in narrowband mode, Hα 656.3/20 nm and OIII 500.7/30 nm (`--ha`,
+  `--oiii`), or a named filter with `--filter`;
+- **black point:** per channel, from the same dark patches, so dark dust is neutral
+  and faint Hα stays red;
+- **stretch:** one GHS pass (`05_stretch`; there is no 06 or 07) that puts the dark
+  patches at `--sky` (default 0.08);
+- **saturation:** reds only, 0.3. `--desat-cyan 0.6` also tames the cyan glare of
+  bright stars such as Alnitak, but it mutes real OIII, so don't use it on nebulae
+  that have some.
+
+`--crop deep` (either mode) keeps the largest rectangle with nearly the lowest noise.
+Use it when single-panel and mosaic nights share a stack, to drop the shallow outer
+panels and the seam around the deep area.
 
 ### astro-sxt
 
