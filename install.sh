@@ -34,6 +34,7 @@ astro-nightly|bash|tools/nightly.sh
 astro-frame-stats|py|tools/stack/frame_stats.py
 astro-process|py|tools/stack/process.py
 astro-sxt|py|tools/stack/sxt.py
+astro-moon|py|tools/moon.py
 astro-merge-targets|py|tools/merge_targets.py
 astro-dashboard|py|tools/dashboard/server.py
 seestar-split-panels|py|tools/mosaic/seestar_split_panels.py
@@ -60,12 +61,12 @@ if [ ! -x "$PY" ]; then
   echo "Creating Python environment in $REPO/.venv"
   python3 -m venv "$REPO/.venv" || { echo "Could not create the venv. On Ubuntu: sudo apt install python3-venv"; exit 1; }
 fi
-if ! "$PY" -c 'import numpy, matplotlib' 2>/dev/null; then
-  echo "Installing numpy and matplotlib into the environment"
+if ! "$PY" -c 'import numpy, matplotlib, cv2' 2>/dev/null; then
+  echo "Installing numpy, matplotlib and OpenCV into the environment"
   "$PY" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
   if ! "$PY" -m pip install --quiet -r "$REPO/requirements.txt"; then
-    echo "WARNING: could not install numpy/matplotlib. astro-ingest and astro-backup will work;"
-    echo "         the seestar-* mosaic tools need numpy; astro-frame-stats needs matplotlib for its plots. Re-run ./install.sh when online."
+    echo "WARNING: could not install numpy/matplotlib/OpenCV. astro-ingest and astro-backup will work;"
+    echo "         the seestar-* mosaic tools need numpy; astro-frame-stats needs matplotlib for its plots; astro-moon needs OpenCV. Re-run ./install.sh when online."
   fi
 fi
 

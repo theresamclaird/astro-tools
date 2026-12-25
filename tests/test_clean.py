@@ -98,6 +98,21 @@ class CleanTest(unittest.TestCase):
         for n in self.files:                                                             # the archive is untouched
             self.assertTrue(os.path.isfile(os.path.join(self.arc, "Targets/NGC281/raw/2026-11-28_S30-TX_LP", n)))
 
+    def test_app_video_is_recognized_by_contents(self):
+        """astro-ingest renames the app's videos, so the name can't match."""
+        name = "6061CB1C-7312-4497-A3A0-C4FBE8B43D1B.mp4"
+        rel = "Targets/Moon/raw/2026-12-23_S30-TX/2026-12-23-Lunar-6061CB1C.mp4"
+        write(os.path.join(self.arc, rel), b"moon")
+        with open(os.path.join(self.arc, "MANIFEST.sha256"), "a") as fh:
+            fh.write("%s  %s\n" % (hashlib.sha256(b"moon").hexdigest(), rel))
+        lunar = os.path.join(self.arc, "incoming", "hermes", "bb849c07", "MyWorks", "Lunar_video")
+        write(os.path.join(lunar, name), b"moon")
+        write(os.path.join(lunar, "0" + name[1:]), b"another")
+        self.backup(time.time() + 60)
+        code, out = self.run_clean("--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(os.listdir(lunar), ["0" + name[1:]])
+
     def test_not_yet_backed_up_is_kept(self):
         self.backup(time.time() - 3600)                   # the last backup ran before the files were archived
         code, out = self.run_clean("--yes")
