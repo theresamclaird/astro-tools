@@ -9,7 +9,8 @@ take up space. astro-clean deletes a file there only when both hold:
 
   1. Same file: its SHA-256, computed where the file is, equals the
      MANIFEST.sha256 entry of an archived file with the same name (for an extra
-     copy such as name_1.fit, of name.fit).
+     copy such as name_1.fit, of name.fit; for a video under the Seestar app's
+     random ID, which astro-ingest renames, of any archived file).
   2. Backed up: that archived file is older than the start of the last
      complete, verified backup to $ASTRO_NAS.
 
@@ -41,6 +42,7 @@ import fetch           # noqa: E402  (Source: local folder or host:path over SSH
 import archive_index   # noqa: E402  (backup logs)
 
 COPY = re.compile(r"^(?P<base>.+)_\d+(?P<ext>\.[A-Za-z]+)$")
+APPVIDEO = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.(mp4|avi|mov|ser)$")
 JUNK = {".DS_Store", "Thumbs.db"}
 GB = 1e9
 # Runs at the source: "size<TAB>path" for every file (not macOS ._ files).
@@ -86,6 +88,8 @@ def classify(files, sums, idx, archive, until):
             m = COPY.match(name)
             if m:
                 entry = idx.get(m.group("base") + m.group("ext"), {}).get(h)
+        if entry is None and APPVIDEO.match(name):
+            entry = next((hs[h] for hs in idx.values() if h in hs), None)
         if entry is None:
             reason = "same name in the archive but different contents" if name in idx else "not in the archive"
             keep[reason].append(rel)

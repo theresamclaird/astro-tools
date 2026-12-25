@@ -2,15 +2,17 @@
 
     python3 -m unittest discover tests
 """
-import os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime, os, re, shutil, subprocess, sys, tempfile, unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INGEST = os.path.join(REPO, "tools", "ingest.py")
 
 
-def fake_fits(path, creator, filt="IRCUT", obj="M 31", size=20000, site=None):
+def fake_fits(path, creator, filt="IRCUT", obj="M 31", size=20000, site=None, serial=None):
     cards = ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    0",
              "CREATOR = '%s'" % creator, "FILTER  = '%s'" % filt, "OBJECT  = '%s'" % obj]
+    if serial:
+        cards.append("TELESCOP= '%s_%s'" % (creator.split("Seestar ")[-1], serial))
     if site:
         cards += ["SITELONG=             %8.4f / longitude" % site[1], "SITELAT =             %8.4f / latitude" % site[0]]
     cards.append("END")
@@ -216,6 +218,65 @@ class SiteTest(unittest.TestCase):
         self.assertTrue(self.exists("Targets/IC443/raw/2026-11-22_S30-TX_LP"))
         # with the originals gone, the _1 copies are no longer duplicates, so they are left alone
         self.assertIn("Not recognized", out)
+
+    # ---- videos the app saves under a random ID
+
+    VIDEO = "6061CB1C-7312-4497-A3A0-C4FBE8B43D1B.mp4"
+    SITES = b"-\t47.7\t-122.2\nTX\t31.5\t-99.4\n"
+
+    def app_video(self, when=(2026, 12, 24, 8, 53), data=b"moon"):
+        """A video as astro-fetch leaves it in incoming/; from now on that is the source."""
+        self.src = os.path.join(self.tmp, "incoming")
+        path = os.path.join(self.src, "hermes", "bb849c07", "MyWorks", "Lunar_video", self.VIDEO)
+        touch(path, data)
+        t = datetime.datetime(*when).timestamp()
+        os.utime(path, (t, t))
+
+    def archived_frame(self, session="2026-12-21_S30-TX_LP", serial="bb849c07"):
+        fake_fits(os.path.join(self.arc, "Targets", "IC434", "raw", session,
+                               "Light_IC 434_30.0s_LP_20261221-200704.fit"), "ZWO Seestar S30 Pro", serial=serial)
+
+    def test_app_video_gets_night_scope_and_site(self):
+        touch(os.path.join(self.arc, "_tools", "sites.tsv"), self.SITES)
+        self.archived_frame("2026-12-20_S50_LP", serial="aaaaaaaa")
+        self.archived_frame()
+        self.app_video()
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.exists("Targets/Moon/raw/2026-12-23_S30-TX/2026-12-23-Lunar-6061CB1C.mp4"), out)
+        self.assertIn("NIGHT GUESSED", out)
+        # again, and downloaded again under another ID on another day: already archived
+        rc, out = self.run_ingest("--yes")
+        self.assertIn("already in archive: 1", out)
+        self.VIDEO = "7" + self.VIDEO[1:]
+        self.app_video(when=(2026, 12, 28, 9, 0))
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual((rc, "Nothing new" in out, "GUESSED" in out), (0, True, False), out)
+
+    def test_app_video_night_option_and_evening(self):
+        self.app_video(when=(2026, 12, 24, 20, 0))
+        rc, out = self.run_ingest("--dry-run")
+        self.assertIn("2026-12-24_Seestar", out)                # downloaded in the evening: that same night
+        rc, out = self.run_ingest("--yes", "--night", "2026-12-22", "--site", "TX")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("GUESSED", out)
+        self.assertTrue(self.exists("Targets/Moon/raw/2026-12-22_Seestar-TX/2026-12-22-Lunar-6061CB1C.mp4"), out)
+        self.assertEqual(self.run_ingest("--night", "yesterday")[0], 2)
+
+    def test_app_video_from_unknown_telescope_waits(self):
+        touch(os.path.join(self.arc, "_tools", "sites.tsv"), self.SITES)
+        self.app_video()
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("UNKNOWN TELESCOPE", out)
+        self.assertFalse(self.exists("Targets/Moon/raw"))
+        # a light frame from the same telescope, in the same ingest, settles it
+        fake_fits(os.path.join(self.src, "hermes", "bb849c07", "MyWorks", "IC 434_sub",
+                               "Light_IC 434_30.0s_LP_20261223-200704.fit"), "ZWO Seestar S30 Pro",
+                  filt="LP", site=(31.55, -99.38), serial="bb849c07")
+        rc, out = self.run_ingest("--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(self.exists("Targets/Moon/raw/2026-12-23_S30-TX/2026-12-23-Lunar-6061CB1C.mp4"), out)
 
     def test_integration_time_from_exposure(self):
         fake_fits(os.path.join(self.src, "Light_IC 443_30.0s_LP_20261123-030000.fit"),

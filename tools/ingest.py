@@ -3,6 +3,7 @@
 Ingest new Seestar data into the Astro archive.
 
     astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH] [--site TAG]
+                 [--night YYYY-MM-DD]
 
 SOURCE is a Seestar "MyWorks" folder, or any folder containing Seestar output
 (the telescope's storage, a copy on another drive, ...). Subfolders are searched.
@@ -15,7 +16,7 @@ What it does
   * Light frames   -> Targets/<target>/raw/<evening-date>_<scope>[-<SITE>][_mosaic]_<filter>/
     per-frame JPGs -> .../previews/            (skip with --no-previews)
   * On-scope stacks-> Targets/<target>/seestar-stacks/
-  * Moon/Sun video & photos -> Targets/Moon|Sun/raw/<evening-date>_<scope>/
+  * Moon/Sun/planet video & photos -> Targets/Moon|Sun|.../raw/<evening-date>_<scope>[-<SITE>]/
   The "evening date" is the date the night started: frames taken before noon
   belong to the previous date. The scope (S50/S30) is read from each frame's
   FITS header, so one folder may mix frames from different scopes.
@@ -32,6 +33,17 @@ Sites
   site). Without sites.tsv nothing is tagged, but frames from locations more
   than 50 km apart stop the ingest. --site TAG (or --site home) sets the site
   for every light frame and ignores the header.
+
+Videos from the Seestar app
+  The app on a Mac saves a video under a random ID, with no date inside:
+  <serial>/MyWorks/Lunar_video/6061CB1C-....mp4. It is filed as
+  <evening-date>-Lunar-6061CB1C.mp4.
+  * Night: the evening before it was downloaded (or the same evening, if that was
+    after 17:00). That is a guess, shown before copying; if you downloaded it later
+    than that, give the night with --night.
+  * Scope and site: from a light frame of the telescope with the same serial, in
+    this ingest or already in the archive. If there is none and sites.tsv exists,
+    the video is not copied until you give --site.
 
 Safety
   * Copies only. Never deletes or modifies anything in SOURCE.
@@ -104,6 +116,12 @@ STACK = re.compile(r"^Stacked_\d+_(?P<mosaic>mosaic_)?(?P<obj>.+?)_(?P<exp>[\d.]
                    r"(?P<d>\d{8})-(?P<t>\d{6})(?P<thn>_thn)?\.(?P<ext>fit|fits|jpg)$")
 SOLSYS = re.compile(r"^(?P<d>\d{4}-\d{2}-\d{2})-(?P<t>\d{6})-(?P<obj>Lunar|Solar|[A-Za-z]+)(?P<raw>-RAW)?"
                     r"(?P<thn>_thn)?\.(?P<ext>jpg|png|mp4|avi|avi\.txt|ser)$")
+# A video as the Seestar app saves it, in a <object>_video folder
+APPVIDEO = re.compile(r"^(?P<id>[0-9A-Fa-f]{8})(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.(?P<ext>mp4|avi|mov|ser)$")
+VIDEO_DIR = re.compile(r"^(?P<obj>.+)_video$")
+SERIAL = re.compile(r"^[0-9a-f]{8}$")      # the telescope's folder in the app, and the end of the header's TELESCOP
+SESSION = re.compile(r"^\d{4}-\d{2}-\d{2}_(?P<scope>[A-Za-z0-9]+)(?:-(?P<site>[A-Za-z0-9]+))?(?:_|$)")
+EVENING_HOUR = 17
 DUP = re.compile(r"^(?P<base>(?:Light|Stacked)_.+)_\d+\.(?P<ext>fit|fits|jpg)$")   # name_1.fit copies
 GiB = 1024 ** 3
 SITE_RADIUS_KM = 50.0
@@ -150,6 +168,38 @@ def scope_from_path(path):
         return "S30"
     if "S50" in p:
         return "S50"
+    return None
+
+
+def serial_from_path(path):
+    return next((p for p in reversed(path.split(os.sep)) if SERIAL.match(p)), None)
+
+
+def scope_by_serial(archive, serial):
+    """(scope, site tag) of the telescope with this serial, from its newest archived light frames; or None."""
+    found = []
+    for raw in glob.glob(os.path.join(glob.escape(archive), "Targets", "*", "raw", "*")):
+        m = SESSION.match(os.path.basename(raw))
+        if m:
+            found.append((os.path.basename(raw), raw, m))
+    for _, raw, m in sorted(found, key=lambda f: f[0], reverse=True):
+        frame = next((f for f in sorted(os.listdir(raw)) if LIGHT.match(f) and f.endswith((".fit", ".fits"))), None)
+        if frame and fits_header(os.path.join(raw, frame)).get("TELESCOP", "").endswith("_" + serial):
+            return m.group("scope"), (m.group("site") or "").upper()
+    return None
+
+
+def video_night(path):
+    """The evening before the video was downloaded (its file date), or that same evening."""
+    t = datetime.datetime.fromtimestamp(os.path.getmtime(path))
+    return (t - datetime.timedelta(days=1 if t.hour < EVENING_HOUR else 0)).strftime("%Y-%m-%d")
+
+
+def archived_copy(archive, target, src):
+    """An archived video of this target with the same contents, under any name."""
+    for f in glob.glob(os.path.join(glob.escape(os.path.join(archive, "Targets", target, "raw")), "*", "*")):
+        if f.lower().endswith((".mp4", ".avi", ".mov", ".ser")) and files_equal(src, f):
+            return f
     return None
 
 
@@ -228,19 +278,31 @@ class Plan:
         self.unknown_site = []     # (src, coords)
         self.spread = None         # (coords a, coords b) when sites.tsv is missing and frames are far apart
         self.no_coords = 0         # light frames without SITELAT/SITELONG (filed as home)
+        self.guessed = []          # (src, night) for videos filed by download date
+        self.unknown_scope = []    # (src, serial) for videos from a telescope with no light frames yet
 
 
-def plan(sources, archive, previews, site=None):
-    """site: None = from headers; "" = home for everything; "TX" etc. = that tag for everything."""
+def plan(sources, archive, previews, site=None, video_date=None):
+    """site: None = from headers; "" = home for everything; "TX" etc. = that tag for everything.
+    video_date: the night of videos that carry no date."""
     res = TargetResolver(archive)
     sites = load_sites(archive)
     P = Plan()
     items = {}          # dst(rel) -> src
+    videos = []         # (src, object, night, archive file name), filed last: they need the scopes below
+    scopes = {}         # telescope serial -> (scope, site tag), from the light frames in this ingest
     seen_coords = []    # distinct locations seen (only used without sites.tsv)
 
     def frame_info(dirpath, fitname):
         """(scope, site tag or None for unknown site, coords) of one FITS frame."""
         hdr = fits_header(os.path.join(dirpath, fitname))
+        info = locate(dirpath, hdr)
+        serial = hdr.get("TELESCOP", "").rpartition("_")[2]
+        if SERIAL.match(serial) and info[1] is not None:
+            scopes[serial] = info[:2]
+        return info
+
+    def locate(dirpath, hdr):
         sc = scope_from_header(hdr) or scope_from_path(dirpath) or "Seestar"
         coords = site_coords(hdr)
         if site is not None:
@@ -291,6 +353,14 @@ def plan(sources, archive, previews, site=None):
                     dst = "Targets/%s/raw/%s/%s%s" % (tgt, sess, sub, n)
                 else:
                     m = STACK.match(n)
+                    v, d = APPVIDEO.match(n), VIDEO_DIR.match(os.path.basename(dp))
+                    if v and d:
+                        when = video_date or video_night(src)
+                        if not video_date:
+                            P.guessed.append((src, when))
+                        videos.append((src, d.group("obj"), when, "%s-%s-%s.%s" % (
+                            when, d.group("obj").replace(" ", "-"), v.group("id").upper(), v.group("ext").lower())))
+                        continue
                     if m:
                         if m.group("thn"):
                             P.thumbs += 1
@@ -303,9 +373,8 @@ def plan(sources, archive, previews, site=None):
                                 P.thumbs += 1
                                 continue
                             d8 = m.group("d").replace("-", "")
-                            sc = scope_from_path(dp) or "Seestar"
-                            dst = "Targets/%s/raw/%s_%s/%s" % (res.folder(m.group("obj")),
-                                                               night(d8, m.group("t")), sc, n)
+                            videos.append((src, m.group("obj"), night(d8, m.group("t")), n))
+                            continue
                         else:
                             d = DUP.match(n)
                             base = d and "%s.%s" % (d.group("base"), d.group("ext"))
@@ -319,6 +388,28 @@ def plan(sources, archive, previews, site=None):
                         P.conflicts.append((src, dst, "two different source files map to the same name"))
                     continue
                 items[dst] = src
+
+    for src, obj, when, name in videos:
+        serial = serial_from_path(os.path.dirname(src))
+        if serial and serial not in scopes:
+            scopes[serial] = scope_by_serial(archive, serial)
+        sc, tag = scopes.get(serial) or (scope_from_path(os.path.dirname(src)) or "Seestar", None if serial else "")
+        if site is not None:
+            tag = site
+        target = res.folder(obj)
+        if archived_copy(archive, target, src):
+            P.already += 1
+            P.guessed = [g for g in P.guessed if g[0] != src]
+            continue
+        if tag is None and sites:
+            P.unknown_scope.append((src, serial))
+            P.guessed = [g for g in P.guessed if g[0] != src]
+            continue
+        dst = "Targets/%s/raw/%s_%s%s/%s" % (target, when, sc, "-" + tag if tag else "", name)
+        if dst in items and not files_equal(items[dst], src):
+            P.conflicts.append((src, dst, "two different source files map to the same name"))
+            continue
+        items[dst] = src
 
     for dst, src in sorted(items.items()):
         full = os.path.join(archive, dst)
@@ -459,11 +550,19 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="show what would be copied, change nothing")
     ap.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
     ap.add_argument("--no-previews", action="store_true", help="skip the per-frame JPG previews")
-    ap.add_argument("--site", help="site tag for every light frame, ignoring the headers (e.g. TX; 'home' = untagged)")
+    ap.add_argument("--site", help="site tag for every light frame and video, ignoring the headers"
+                                   " (e.g. TX; 'home' = untagged)")
+    ap.add_argument("--night", help="evening date (YYYY-MM-DD) of videos that carry no date of their own")
     a = ap.parse_args()
     site = None
     if a.site is not None:
         site = "" if a.site.strip().lower() in ("home", "-", "") else re.sub(r"[^A-Za-z0-9]", "", a.site).upper()
+
+    if a.night:
+        try:
+            a.night = datetime.datetime.strptime(a.night, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            ap.error("--night must be a date such as 2026-12-23")
 
     if not a.sources:
         a.sources = [SOURCE_DEFAULT]
@@ -475,7 +574,7 @@ def main():
             sys.exit("Source folder not found: %s (is the Seestar connected and mounted?)" % s)
 
     print("Scanning %s ..." % ", ".join(a.sources))
-    P = plan(a.sources, a.archive, not a.no_previews, site)
+    P = plan(a.sources, a.archive, not a.no_previews, site, a.night)
     todo, already, conflicts, unknown, thumbs, new_targets = P.todo, P.already, P.conflicts, P.unknown, P.thumbs, P.new_targets
 
     if P.spread:
@@ -509,6 +608,17 @@ def main():
         print("  (skipping %d duplicate copies such as name_1.fit, identical to a file of the same name without _1)" % P.dups)
     if P.no_coords and site is None and load_sites(a.archive):
         print("  (%d light frame(s) have no site coordinates in the header; filed as home)" % P.no_coords)
+    if P.guessed:
+        print("\nNIGHT GUESSED from the download time (videos from the app carry no date):")
+        for src, when in P.guessed:
+            t = datetime.datetime.fromtimestamp(os.path.getmtime(src))
+            print("    %s  %s, downloaded %s" % (when, os.path.basename(src), t.strftime("%Y-%m-%d %H:%M")))
+        print("  If that's wrong, answer no and run again with --night YYYY-MM-DD.")
+    if P.unknown_scope:
+        print("\nUNKNOWN TELESCOPE (not copied): %d video(s):" % len(P.unknown_scope))
+        for src, serial in P.unknown_scope:
+            print("    %s  %s" % (serial, src))
+        print("  No light frames from it are archived, so its site isn't known. Give it with --site (or --site home).")
     if P.unknown_site:
         locs = collections.Counter("%.2f, %.2f" % c for _, c in P.unknown_site)
         print("\nUNKNOWN SITE (not copied): %d light frame(s) from a location not in _tools/sites.tsv:" % len(P.unknown_site))
@@ -527,7 +637,7 @@ def main():
             print("   %s\n     -> %s: %s" % (s, d, why))
     if not todo:
         print("\nNothing new to ingest.")
-        return 0 if not (conflicts or P.unknown_site) else 1
+        return 0 if not (conflicts or P.unknown_site or P.unknown_scope) else 1
     if a.dry_run:
         print("\nDry run: nothing was copied.")
         return 0
@@ -596,8 +706,9 @@ def main():
             print("   %s: %s" % (s, e))
         return 1
     print("Source files were not touched. Back up with:  astro-backup")
-    if P.unknown_site:
-        print("(%d frame(s) from an unknown site were left out; see above.)" % len(P.unknown_site))
+    if P.unknown_site or P.unknown_scope:
+        print("(%d file(s) from an unknown site or telescope were left out; see above.)"
+              % (len(P.unknown_site) + len(P.unknown_scope)))
         return 1
     return 0
 
