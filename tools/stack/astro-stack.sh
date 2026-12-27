@@ -471,7 +471,7 @@ set32bits
 setext fit
 link m -out=$C
 cd $C
-seqplatesolve m
+seqplatesolve m -nocrop
 seqapplyreg m -framing=max
 stack r_m rej n -norm=addscale -weight=$WEIGHT -maximize -32b -out=${RES%.fit}
 close
