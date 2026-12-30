@@ -440,7 +440,8 @@ fields, so there is little real sky to measure:
 - **black point:** per channel, from the same dark patches, so dark dust is neutral
   and faint Hα stays red;
 - **stretch:** one GHS pass (`05_stretch`; there is no 06 or 07) that puts the dark
-  patches at `--sky` (default 0.08);
+  patches at `--sky` (default 0.08). It lifts faint nebulae hard, and eases off by
+  itself for bright ones such as M42 so their detail isn't burned out;
 - **saturation:** reds only, 0.3. `--desat-cyan 0.6` also tames the cyan glare of
   bright stars such as Alnitak, but it mutes real OIII, so don't use it on nebulae
   that have some.

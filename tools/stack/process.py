@@ -55,7 +55,9 @@ Dual-band mode (nights shot through the LP filter) differs in these steps:
   04_offset      black point set separately for each channel from the same dark
                  patches, so the dark dust is neutral and faint H-alpha stays red
   05_stretch     one GHS pass, luminance, b 12, HP 0.95, with D solved to put the dark
-                 patches at --sky; there is no step 06 or 07
+                 patches at --sky; there is no step 06 or 07. SP is just above the sky for
+                 faint nebulae; for bright ones such as M42 it is lower, and each channel
+                 is stretched separately, to keep their detail
   08_final       saturation on reds only
 
 The sky level is measured after every step (median of the dimmest half of the
@@ -287,7 +289,7 @@ def pixel_noise(data):
 
 
 def ghs(x, d, b, sp, hp):
-    """Siril's generalised hyperbolic stretch of one value (b > 0, LP 0, x < HP)."""
+    """Siril's generalised hyperbolic stretch of one value (b > 0, LP 0, SP >= 0, x < HP)."""
     k = np.expm1(d) * b
     q0 = (1 + k * sp) ** (-1 / b)
     top = 1 + k * (hp - sp)
@@ -303,6 +305,35 @@ def solve_d(sky, target, b, sp, hp):
         mid = (lo + hi) / 2
         lo, hi = (mid, hi) if ghs(sky, mid, b, sp, hp) < target else (lo, mid)
     return (lo + hi) / 2
+
+
+# Brightest the stretch may put the top 1% and the top 0.1% of the nebula
+NEBULA_LIMITS = ((99, 0.52), (99.9, 0.80))
+
+
+def nebula_levels(data, block=16):
+    """Luminance that the brightest 1% and 0.1% of the field reach, ignoring stars (block medians)."""
+    lum = np.tensordot(np.float32([0.2126, 0.7152, 0.0722]), data, 1)
+    ny, nx = lum.shape[0] // block, lum.shape[1] // block
+    b = lum[:ny * block, :nx * block].reshape(ny, block, nx, block).swapaxes(1, 2).reshape(ny, nx, -1)
+    return [float(v) for v in np.percentile(np.median(b, axis=2), [q for q, _ in NEBULA_LIMITS])]
+
+
+def choose_stretch(sky, noise, bright, target, b=12, hp=0.95):
+    """(D, SP) that take the sky to target without burning out the nebula.
+
+    SP, where the stretch is steepest, goes just above the sky if it can: that lifts
+    faint nebula most. But everything well above SP ends up in one narrow band of
+    tones, which turns a bright nebula (M42) into a flat shape. So SP moves down, as
+    far as 0 if it must, until the bright nebula stays within NEBULA_LIMITS.
+    """
+    for k in np.arange(4.5, -100, -0.5):
+        sp = max(0.0, sky + k * noise)
+        d = solve_d(sky, target, b, sp, hp)
+        if sp == 0 or (d < 9.9 and all(ghs(min(v, hp - 1e-3), d, b, sp, hp) <= most
+                                       for v, (_, most) in zip(bright, NEBULA_LIMITS))):
+            break
+    return d, sp
 
 
 # ---------------------------------------------------------------- Siril
@@ -450,18 +481,26 @@ def dual_band_steps(siril, auto, prev, a, sensor, note, log):
     note("04 black points R/G/B: %s" % " ".join("%.6f" % bp for bp in bps))
     prev = out
 
-    # 05 one stretch, with D solved from the measured sky
+    # 05 one stretch, set by the measured sky and the brightness of the nebula
     data = read_fits(prev)
     sky = float(np.median(box_medians(data, pts, 24)))
-    b, hp, sp = 12, 0.95, sky + 4.5 * pixel_noise(data)
+    b, hp, noise, bright = 12, 0.95, pixel_noise(data), nebula_levels(data)
     del data
-    d = solve_d(sky, a.sky, b, sp, hp)
+    d, sp = choose_stretch(sky, noise, bright, a.sky, b, hp)
+    very_bright = sp < sky
+    if sp < sky + 4.4 * noise:
+        note("    bright nebula: a gentler stretch, to keep its detail (SP lowered from %.6f to %.6f)"
+             % (sky + 4.5 * noise, sp))
     out, _ = siril_step(siril, auto, "05_stretch", ["load " + q(prev),
-                        "ght -D=%.3f -B=%d -SP=%.6f -LP=0 -HP=%.2f -human" % (d, b, sp, hp),
+                        # Stretching the luminance keeps faint H-alpha red, but burns out the red of a very
+                        # bright nebula; stretching each channel turns it pink instead and keeps its detail.
+                        "ght -D=%.3f -B=%d -SP=%.6f -LP=0 -HP=%.2f %s"
+                        % (d, b, sp, hp, "-independent" if very_bright else "-human"),
                         "save " + q(os.path.join(auto, "05_stretch"))], log)
     got = np.median(box_medians(read_fits(out), pts, 24), axis=0)
-    note("05 stretch: sky %.6f -> GHS D=%.2f b=%d SP=%.6f LP=0 HP=%.2f; dark patches now R/G/B %s (target %.2f)"
-         % (sky, d, b, sp, hp, " ".join("%.3f" % v for v in got), a.sky))
+    note("05 stretch: sky %.6f -> GHS D=%.2f b=%d SP=%.6f LP=0 HP=%.2f, %s; dark patches now R/G/B %s (target %.2f)"
+         % (sky, d, b, sp, hp, "each channel" if very_bright else "luminance",
+            " ".join("%.3f" % v for v in got), a.sky))
     return out
 
 
