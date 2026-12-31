@@ -108,11 +108,43 @@ class ProcessTest(unittest.TestCase):
         self.assertIn('spcc "-oscsensor=Sony IMX585" -narrowband -rwl=656.3 -rbw=20 '
                       '-gwl=500.7 -gbw=30 -bwl=500.7 -bbw=30', s)
         self.assertNotIn("subsky", s)
+        self.assertIn(" -human", s)
         out = self.result("05_stretch")
         dark = np.median(out[:, 60:200, 60:900].reshape(3, -1), axis=1)
         np.testing.assert_allclose(dark, 0.08, atol=0.015)              # neutral, at the target
         self.assertGreater(np.median(out[0, 800:880, 410:490]), 0.3)    # the nebula is up, and red
         self.assertGreater(np.median(out[0, 800:880, 410:490]), 2 * np.median(out[1, 800:880, 410:490]))
+
+    def test_faint_nebula_gets_the_strongest_stretch(self):
+        """Values measured on IC 434: SP stays just above the sky."""
+        d, sp = P.choose_stretch(1.918e-4, 2.4e-5, (9.3e-4, 3.64e-3), .08)
+        self.assertAlmostEqual(sp, 1.918e-4 + 4.5 * 2.4e-5)
+        self.assertAlmostEqual(P.ghs(1.918e-4, d, 12, sp, .95), .08, places=4)
+
+    def test_bright_nebula_keeps_its_detail(self):
+        """Values measured on M42, where SP above the sky needed more than Siril's largest D."""
+        sky, bright = 1.314e-4, (7.19e-3, 6.97e-2)
+        d, sp = P.choose_stretch(sky, 1.7e-5, bright, .08)
+        self.assertLess(d, 9)
+        y = [P.ghs(v, d, 12, sp, .95) for v in (sky,) + bright + (.4,)]
+        self.assertAlmostEqual(y[0], .08, places=4)
+        self.assertLessEqual(y[1], .52)
+        self.assertLessEqual(y[2], .80)
+        self.assertGreater(y[3] - y[2], .1)                              # room left for the core
+        self.assertEqual(P.choose_stretch(sky, 1.7e-5, (.3, .9), .08)[1], 0)   # as low as it goes
+
+    def test_bright_nebula_end_to_end(self):
+        img = field()
+        y, x = np.mgrid[0:1400, 0:1000]
+        img += (np.float32([.06, .03, .03])[:, None, None]
+                * np.exp(-((x - 500) ** 2 + (y - 840) ** 2) / 9000.)).astype("f4")
+        r = self.run_process("m42_LP", img)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("bright nebula: a gentler stretch", r.stdout)
+        self.assertIn(" -independent", self.script())
+        lum = self.result("05_stretch").mean(axis=0)
+        self.assertLess(np.median(lum[830:850, 490:510]), .85)
+        self.assertAlmostEqual(np.median(lum[60:200, 60:900]), .08, delta=.015)
 
     def test_faint_nebula_survives_background_step(self):
         img = field()
