@@ -1,7 +1,8 @@
 #!/bin/bash
 # astro-stack: stack every night of one target from the archive with Siril.
 #
-#   astro-stack TARGET [--nights GLOB] [--min-frames N] [--batch-max N] [--work DIR]
+#   astro-stack TARGET [--nights GLOB] [--exposure S[,S]] [--where CONDITION]
+#               [--mix-exposures] [--min-frames N] [--batch-max N] [--work DIR]
 #               [--name NAME] [--rebuild] [--keep] [--dry-run]
 #   astro-stack TARGET --nights GLOB --adopt MASTER.fit [--frames N]
 #   astro-stack --changed [--min-frames N] [--batch-max N] [--work DIR] [--rebuild]
@@ -9,14 +10,22 @@
 #
 #   TARGET        target folder name, or a unique prefix of it (e.g. M31)
 #   --nights      only raw/ folders matching GLOB (default: all), e.g. '2026-10-1*'
+#   --exposure    only frames of these exposures, in seconds, e.g. 30 or 10,30
+#   --where       only frames that meet this condition, on anything astro-index
+#                 knows: "moon_alt < 0 and altitude > 35" (see astro-index --help)
+#   --mix-exposures  put all exposures in one stack. Without it each exposure gets
+#                 a stack of its own (see below)
 #   --min-frames  skip nights with fewer frames than this (default 50; drops
-#                 framing test shots)
+#                 framing test shots); counted per exposure, after --where
 #   --batch-max   most frames per batch (default 9000; Siril refuses a sequence of
 #                 more than 10,000 files)
 #   --work DIR    scratch space for the intermediate files (default $ASTRO_WORK,
 #                 else /data/astro-work). Use a fast local disk, never the archive.
-#   --name NAME   name of the run (default <today>_siril-all); the result goes to
-#                 <archive>/Targets/<target>/processing/NAME/
+#   --name NAME   name of the run; the result goes to
+#                 <archive>/Targets/<target>/processing/NAME/. Default
+#                 <today>_siril-<what>_<scope>_<filter>, where <what> is "all", the
+#                 exposure ("30s") when the nights hold others too, and a short code
+#                 for the --where condition
 #   --rebuild     ignore stored batch masters and restack every night
 #   --keep        keep the registered frames of each batch
 #   --dry-run     show which stored masters would be reused and which nights
@@ -27,11 +36,18 @@
 #   --changed     stack every target that astro-ingest queued in
 #                 <archive>/_tools/stack-queue.tsv, instead of one TARGET (see below)
 #
+# Exposures. Short and long exposures suit different things (a bright core, faint
+# dust), so they are never mixed unless you say so: when the selected nights hold
+# more than one, each is stacked on its own, one after the other, and the runs are
+# named after them (..._siril-10s_..., ..._siril-30s_...). Only with --mix-exposures
+# are masters weighted by their noise instead of their number of frames, because
+# frames of different lengths don't count the same.
+#
 # --changed. astro-ingest queues each night it adds. For every queued target,
 # the queued nights are grouped by scope and filter (e.g. S50_IRCUT), and each
 # group is stacked with all of that target's nights of the same scope and filter,
-# so the result is the target's full stack including the new night. The run is
-# named <today>_siril-all_<scope>_<filter>. Queued nights are dropped with a
+# so the result is the target's full stack including the new night, for each
+# exposure the new night has. Queued nights are dropped with a
 # note, not stacked, when they're Moon/Sun data, have fewer than --min-frames
 # frames, or their folder no longer exists. A group's nights leave the queue
 # once its stack succeeds (or it's dropped); a failed group stays queued for the
@@ -41,7 +57,8 @@
 # Incremental. Each batch master is kept in the target's store,
 # Targets/<target>/processing/batch-masters/, with a note of exactly which
 # nights (and frame counts) went into it. A run reuses every stored master
-# whose nights are all still selected with unchanged frame counts, stacks only
+# whose nights are all still selected with unchanged frame counts (for part of a
+# night: with exactly the same frames), stacks only
 # the remaining nights (grouped in date order into batches of at most
 # --batch-max frames), then combines all the masters. Adding a night therefore
 # costs one small batch plus the combine, not a full restack. Re-running after
@@ -75,7 +92,7 @@ usage() { awk 'NR>1 && /^set -euo/{exit} NR>1' "$0" | sed 's/^# \{0,1\}//'; exit
 
 ARCHIVE="${ASTRO_ARCHIVE:-/Volumes/Astro}"
 WORK_ROOT="${ASTRO_WORK:-/data/astro-work}"
-NIGHTS='*'; MIN=50; BMAX=9000; NAME="$(date +%F)_siril-all"; KEEP=0; DRY=0; TARGET=""
+NIGHTS='*'; MIN=50; BMAX=9000; NAME=""; EXPOSURE=""; WHERE=""; MIX=0; KEEP=0; DRY=0; TARGET=""
 REBUILD=0; ADOPT=""; ADOPT_FRAMES=0; CHANGED=0; NIGHTS_SET=0; NAME_SET=0
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BM_PY=(python3 "$HERE/batch_masters.py")
@@ -85,6 +102,9 @@ SETTINGS="v1 debayer16 platesolve framing=max filter-wfwhm=90% filter-bkg=90% re
 while [ $# -gt 0 ]; do
   case "$1" in
     --nights) NIGHTS="$2"; NIGHTS_SET=1; shift 2 ;;
+    --exposure) EXPOSURE="$2"; shift 2 ;;
+    --where) WHERE="$2"; shift 2 ;;
+    --mix-exposures) MIX=1; shift ;;
     --min-frames) MIN="$2"; shift 2 ;;
     --batch-max) BMAX="$2"; shift 2 ;;
     --work) WORK_ROOT="$2"; shift 2 ;;
@@ -101,10 +121,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$CHANGED" -eq 1 ]; then
-  [ -z "$TARGET" ] && [ "$NIGHTS_SET" -eq 0 ] && [ "$NAME_SET" -eq 0 ] && [ -z "$ADOPT" ] || {
-    echo "--changed takes no TARGET, --nights, --name or --adopt (it picks those itself)"; exit 1; }
+  [ -z "$TARGET" ] && [ "$NIGHTS_SET" -eq 0 ] && [ "$NAME_SET" -eq 0 ] && [ -z "$ADOPT$EXPOSURE$WHERE" ] && [ "$MIX" -eq 0 ] || {
+    echo "--changed takes no TARGET, --nights, --exposure, --where, --mix-exposures, --name or --adopt (it picks those itself)"; exit 1; }
 else
   [ -n "$TARGET" ] || usage 1
+  [ -z "$ADOPT" ] || [ -z "$EXPOSURE$WHERE" ] || { echo "--adopt covers whole nights; it takes no --exposure or --where"; exit 1; }
 fi
 [ "$BMAX" -le 9900 ] || { echo "--batch-max must be at most 9900 (Siril's 10,000-file limit)"; exit 1; }
 [ -d "$ARCHIVE/Targets" ] || { echo "Archive not found: $ARCHIVE/Targets (set ASTRO_ARCHIVE)"; exit 1; }
@@ -166,10 +187,18 @@ if [ "$CHANGED" -eq 1 ]; then
     scope="${key%%_*}"; filt="${key#*_}"
     awk -F'\t' -v t="$tname" -v k="$key" '$1==t && $2==k {print $3 "\t" $4}' "$Q/cand" > "$Q/group"
     echo; echo "=== $tname, $key ==="
+    # The exposures the queued nights have; others didn't change, so they need no new stack.
+    exps=$(while IFS=$'\t' read -r _ qn; do find "$ARCHIVE/Targets/$tname/raw/$qn" -maxdepth 1 -name '*.fit'; done < "$Q/group" |
+      awk '{ if (match($0, /_[0-9.]+s_[A-Za-z0-9]+_[0-9]+-[0-9]+\.fit$/)) { e = substr($0, RSTART + 1); sub(/s_.*/, "", e) } else e = 10; print e + 0 }' |
+      sort -u | paste -sd, -)
     # All of this target's nights with the same scope and filter, mosaic or not.
-    if /bin/bash "$0" "$tname" --nights "????-??-??_${scope}_*${filt}" \
-         --name "$(date +%F)_siril-all_$key" ${PASS[@]+"${PASS[@]}"}; then
+    rc=0
+    /bin/bash "$0" "$tname" --nights "????-??-??_${scope}_*${filt}" --exposure "$exps" ${PASS[@]+"${PASS[@]}"} || rc=$?
+    if [ "$rc" -eq 0 ]; then
       OK+=("$tname $key"); [ "$DRY" -eq 1 ] || unqueue "$Q/group"
+    elif [ "$rc" -eq 3 ]; then
+      echo "No exposure has --min-frames ($MIN) frames in a night; dropped from the queue."
+      [ "$DRY" -eq 1 ] || unqueue "$Q/group"
     else
       FAILED+=("$tname $key"); echo "*** $tname $key failed; its nights stay queued."
     fi
@@ -190,23 +219,57 @@ TDIR="$(resolve_target "$TARGET" || true)"
 TNAME="$(basename "$TDIR")"
 
 # ---- pick the nights ----
-SEL=(); CNT=(); TOTAL=0; KEY=""; BYTES=0
+SEL=(); ID=(); CNT=(); EXPS=(); OTHERS=0; TOTAL=0; KEY=""; BYTES=0; SECS=0
 echo "Target: $TNAME"
-for d in "$TDIR/raw/"$NIGHTS/; do
-  [ -d "$d" ] || continue
-  night="$(basename "$d")"
-  cnt=$(find "$d" -maxdepth 1 -name '*.fit' | wc -l | tr -d ' ')
-  if [ "$cnt" -lt "$MIN" ]; then printf '  skip  %-34s %6s frames (fewer than %s)\n' "$night" "$cnt" "$MIN"; continue; fi
-  [ "$cnt" -le "$BMAX" ] || { echo "$night alone has $cnt frames, more than --batch-max $BMAX"; exit 1; }
-  k="$(echo "$night" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}_//; s/_mosaic//')"   # e.g. S50_IRCUT
-  if [ -n "$KEY" ] && [ "$k" != "$KEY" ]; then
-    echo "Mixed scope/filter: $night is $k, earlier nights are $KEY. Use --nights to pick one set."; exit 1
-  fi
-  KEY="$k"; SEL+=("${d%/}"); CNT+=("$cnt"); TOTAL=$((TOTAL+cnt))
-  b=$(du -sk "$d" | cut -f1); BYTES=$((BYTES+b))
-done
-[ "${#SEL[@]}" -gt 0 ] || { echo "No nights selected."; exit 1; }
-night_list() { for i in "${!SEL[@]}"; do printf '%s\t%s\n' "$(basename "${SEL[$i]}")" "${CNT[$i]}"; done; }
+[ -z "$WHERE" ] || echo "Only frames where: $WHERE"
+SELD="$(mktemp -d)"; trap 'rm -rf "$SELD"' EXIT       # the list of selected files of each night
+rc=0
+PICK=$(python3 "$HERE/pick_frames.py" --archive "$ARCHIVE" --target "$TDIR" --nights "$NIGHTS" --min-frames "$MIN" \
+       --out "$SELD" --exposure "$EXPOSURE" --where "$WHERE") || rc=$?
+while IFS=$'\t' read -r kind a b c d e; do
+  case "$kind" in
+    NOTE)  echo "$a" ;;
+    KEY)   KEY="$a" ;;
+    EXP)   EXPS+=("$a") ;;
+    OTHER) OTHERS=1 ;;
+    NIGHT) [ "$c" -le "$BMAX" ] || { echo "$a alone has $c frames, more than --batch-max $BMAX"; exit 1; }
+           SEL+=("$a"); ID+=("$b"); CNT+=("$c"); TOTAL=$((TOTAL+c)); BYTES=$((BYTES+d)); SECS=$((SECS+e)) ;;
+  esac
+done <<< "$PICK"
+[ "$rc" -eq 0 ] || exit "$rc"
+
+# ---- more than one exposure: a stack for each ----
+if [ "${#EXPS[@]}" -gt 1 ] && [ "$MIX" -eq 0 ] && [ -z "$ADOPT" ]; then
+  echo "These nights hold exposures of $(IFS=,; echo "${EXPS[*]}" | sed 's/,/, /g') s. Each gets its own stack (--mix-exposures puts them in one)."
+  PASS=(--nights "$NIGHTS" --min-frames "$MIN" --batch-max "$BMAX" --work "$WORK_ROOT")
+  [ -z "$WHERE" ] || PASS+=(--where "$WHERE")
+  [ "$REBUILD" -eq 0 ] || PASS+=(--rebuild)
+  [ "$KEEP" -eq 0 ] || PASS+=(--keep)
+  [ "$DRY" -eq 0 ] || PASS+=(--dry-run)
+  BADE=()
+  for x in "${EXPS[@]}"; do
+    n=()
+    if [ "$NAME_SET" -eq 1 ]; then
+      case "$NAME" in *siril-all*) n=(--name "${NAME/siril-all/siril-${x}s}") ;; *) n=(--name "${NAME}_${x}s") ;; esac
+    fi
+    echo; echo "--- $TNAME, $x s ---"
+    /bin/bash "$0" "$TNAME" --exposure "$x" "${PASS[@]}" ${n[@]+"${n[@]}"} < /dev/null || BADE+=("$x s")
+  done
+  [ "${#BADE[@]}" -eq 0 ] || { echo "FAILED: ${BADE[*]} (see above)"; exit 1; }
+  exit 0
+fi
+MIXED=0; [ "${#EXPS[@]}" -le 1 ] || MIXED=1
+if [ "$NAME_SET" -eq 0 ]; then
+  what=""
+  if [ "$OTHERS" -eq 1 ]; then for x in "${EXPS[@]}"; do what="${what:+$what-}${x}s"; done; fi
+  [ -z "$WHERE" ] || what="${what:+$what-}w$(printf '%s' "$WHERE" | cksum | awk '{ printf "%08x", $1 }')"
+  NAME="$(date +%F)_siril-${what:-all}_$KEY"
+fi
+night_list() { for i in "${!SEL[@]}"; do printf '%s\t%s\n' "${ID[$i]}" "${CNT[$i]}"; done; }
+selection() {      # what was asked for, in words
+  echo "exposure: $(IFS=,; echo "${EXPS[*]}" | sed 's/,/, /g') s"
+  [ -z "$WHERE" ] || echo "where: $WHERE"
+}
 STORE="$TDIR/processing/batch-masters"
 
 if [ -n "$ADOPT" ]; then
@@ -224,8 +287,8 @@ REUSE=(); REUSE_FRAMES=0; BATCH=(); NBATCH=0
 while IFS=$'\t' read -r kind a b c; do
   case "$kind" in
     REUSE) REUSE+=("$a"); REUSE_FRAMES=$((REUSE_FRAMES + b))
-           echo "  reuse stored master ($b frames): $(echo "$c" | tr ',' ' ')" ;;
-    NEW)   for i in "${!SEL[@]}"; do if [ "$(basename "${SEL[$i]}")" = "$b" ]; then BATCH[$i]=$a; fi; done
+           echo "  reuse stored master ($b frames): $(echo "$c" | tr ',' ' ' | sed -E 's/#[0-9a-f]{8}/ (part)/g')" ;;
+    NEW)   for i in "${!SEL[@]}"; do if [ "${ID[$i]}" = "$b" ]; then BATCH[$i]=$a; fi; done
            if [ "$a" -gt "$NBATCH" ]; then NBATCH=$a; fi ;;
   esac
 done <<< "$PLAN"
@@ -235,7 +298,7 @@ for bn in $(seq 1 "$NBATCH"); do
   for i in "${!SEL[@]}"; do
     if [ "${BATCH[$i]:-0}" = "$bn" ]; then
       sum=$((sum + CNT[i]))
-      printf '  stack %-34s %6s frames  (new batch %s)\n' "$(basename "${SEL[$i]}")" "${CNT[$i]}" "$bn"
+      printf '  stack %-34s %6s frames  (new batch %s)\n' "${SEL[$i]}" "${CNT[$i]}" "$bn"
     fi
   done
   if [ "$sum" -gt "$BIGGEST" ]; then BIGGEST=$sum; fi
@@ -249,11 +312,7 @@ NEED_GB=$(( BIGGEST * 19 / 1024 + BIGGEST * 50 / 1024 + BIGGEST * 80 / 100 * 110
 mkdir -p "$WORK_ROOT" 2>/dev/null || true
 FREE_GB=$(( $(df -Pk "$WORK_ROOT" | awk 'NR==2{print $4}') / 1024 / 1024 ))
 echo
-# Integration from each frame's exposure in its file name (10 s if it can't be read).
-SECS=$(for d in "${SEL[@]}"; do find "$d" -maxdepth 1 -name '*.fit'; done | sed 's#.*/##' |
-  awk '{ if (match($0, /_[0-9.]+s_[A-Za-z0-9]+_[0-9]{8}-[0-9]{6}\.fit$/)) { e = substr($0, RSTART + 1); sub(/s_.*/, "", e); s += e } else s += 10 }
-       END { printf "%d", s }')
-echo "$TOTAL frames ($(awk -v s="$SECS" 'BEGIN { printf "%.1f", s / 3600 }') h), $(( BYTES / 1024 / 1024 )) GB raw, scope/filter $KEY"
+echo "$TOTAL frames ($(awk -v s="$SECS" 'BEGIN { printf "%.1f", s / 3600 }') h), $(( BYTES / 1024 / 1024 )) GB raw, scope/filter $KEY, $(selection | head -1)"
 echo "${#REUSE[@]} stored master(s) reused, $NBATCH new batch(es) to stack, $NMASTERS master(s) in the result"
 [ "$NBATCH" -gt 0 ] && echo "Scratch: $WORK_ROOT  (~${NEED_GB} GB needed at peak for the largest new batch, ${FREE_GB} GB free)"
 [ "$NBATCH" -eq 0 ] || [ "$FREE_GB" -gt "$NEED_GB" ] || echo "WARNING: scratch space looks tight; the canvas size decides the real figure."
@@ -306,10 +365,10 @@ for b in $(seq 1 "$NBATCH"); do
   echo; echo "--- batch $b/$NBATCH ($(date +%T)) ---"
   for i in "${!SEL[@]}"; do
     [ "${BATCH[$i]:-0}" = "$b" ] || continue
-    echo "  $(basename "${SEL[$i]}")  ${CNT[$i]} frames"
+    echo "  ${SEL[$i]}  ${CNT[$i]} frames"
     # Never overwrite; the archive copy is only read. (GNU cp 9.x warns about -n
     # and prefers --update=none; BSD/macOS cp only knows -n.)
-    find "${SEL[$i]}" -maxdepth 1 -name '*.fit' -print0 | sort -z | xargs -0 sh -c 'opt=$0; dest=$1; shift; cp "$opt" "$@" "$dest"' "$NOCLOBBER" "$B/links/"
+    xargs -0 sh -c 'opt=$0; dest=$1; shift; cp "$opt" "$@" "$dest"' "$NOCLOBBER" "$B/links/" < "$SELD/${SEL[$i]}.list"
     bcount=$((bcount + CNT[i]))
   done
 
@@ -388,7 +447,7 @@ EOF
   siril -s "$B/stack.ssf"
   [ -f "$BM" ] || { echo "Stacking produced no batch master; see the log above."; exit 1; }
   # Store it at once, so a later failure (or a later run) reuses it.
-  stored=$(for i in "${!SEL[@]}"; do if [ "${BATCH[$i]:-0}" = "$b" ]; then printf '%s\t%s\n' "$(basename "${SEL[$i]}")" "${CNT[$i]}"; fi; done \
+  stored=$(for i in "${!SEL[@]}"; do if [ "${BATCH[$i]:-0}" = "$b" ]; then printf '%s\t%s\n' "${ID[$i]}" "${CNT[$i]}"; fi; done \
            | "${BM_PY[@]}" add --store "$STORE" --settings "$SETTINGS" --file "$BM" --frames "$reg" --move)
   if [ -f "$B/measures.tsv" ]; then cp "$B/measures.tsv" "${stored%.fit}.frames.tsv" || true; fi
   USED+=("$stored"); REG_TOTAL=$((REG_TOTAL + reg))
@@ -401,7 +460,9 @@ if [ "${#USED[@]}" -eq 1 ]; then
   cp "${USED[0]}" "$RES"
 else
   # Combine the masters: plate-solve, register onto one canvas, then a plain
-  # average weighted by how many frames went into each master.
+  # average weighted by how many frames went into each master. Frames of different
+  # exposures don't count the same, so masters that mix them are weighted by noise.
+  WEIGHT=nbstack; [ "$MIXED" -eq 0 ] || WEIGHT=noise
   C="$RUN/combine"; rm -rf "$C" "$RES"; mkdir -p "$C/in"
   k=0; for m in "${USED[@]}"; do k=$((k+1)); ln -s "$m" "$C/in/$(printf 'm_%03d.fit' "$k")"; done
   cat > "$C/combine.ssf" <<EOF
@@ -412,7 +473,7 @@ link m -out=$C
 cd $C
 seqplatesolve m
 seqapplyreg m -framing=max
-stack r_m rej n -norm=addscale -weight=nbstack -maximize -32b -out=${RES%.fit}
+stack r_m rej n -norm=addscale -weight=$WEIGHT -maximize -32b -out=${RES%.fit}
 close
 EOF
   echo; echo "--- combining ${#USED[@]} masters ($(date +%T)) ---"
@@ -425,7 +486,8 @@ cp "$RES" "$OUT/${TNAME}_${NAME}_linear.fit"
 { echo "astro-stack run $NAME"
   echo "frames: $TOTAL selected, $REG_TOTAL stacked, from ${#USED[@]} batch master(s) (${#REUSE[@]} reused, $NBATCH new)"
   echo "settings: $SETTINGS"
-  echo "nights:"; night_list | sed 's/^/  /'
+  selection
+  echo "nights:"; for i in "${!SEL[@]}"; do printf '  %s\t%s\n' "${SEL[$i]}" "${CNT[$i]}"; done
   echo "masters:"; for m in "${USED[@]}"; do echo "  $(basename "$m")"; done; } > "$OUT/README.txt"
 echo; echo "Done in $(( ($(date +%s) - t0) / 60 )) min."
 echo "Result: $OUT/${TNAME}_${NAME}_linear.fit"

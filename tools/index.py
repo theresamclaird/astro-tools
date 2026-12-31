@@ -182,12 +182,15 @@ def update(db, archive, quiet=False):
 # ---------------------------------------------------------------- Siril's measurements
 
 def measure_sources(archive):
-    """Files with measurements: astro-stack's first, then astro-frame-stats', each oldest first (the last one wins)."""
+    """Files with measurements. The last one wins: astro-stack's, smallest first (wFWHM is relative to the frames
+    measured together, so a whole night's figures must not be replaced by those of a selection from it), then
+    astro-frame-stats', oldest first."""
     base = os.path.join(glob.escape(archive), "Targets", "*", "processing")
     out = []
     for kind, pattern in (("stack", ("batch-masters", "*.frames.tsv")), ("stats", ("frame-stats", "*", "frames.csv"))):
-        found = [(os.stat(p).st_mtime_ns, p) for p in glob.glob(os.path.join(base, *pattern))]
-        out += [(kind, p, str(m)) for m, p in sorted(found)]
+        found = [(os.stat(p), p) for p in glob.glob(os.path.join(base, *pattern))]
+        found.sort(key=lambda f: (f[0].st_size if kind == "stack" else 0, f[0].st_mtime_ns, f[1]))
+        out += [(kind, p, str(st.st_mtime_ns)) for st, p in found]
     return out
 
 
@@ -309,9 +312,34 @@ def show_goals(db, archive, target):
     table(["target", "site", "filter", "hours", "goal", "to go", "", "no Moon"], out, right=(3, 4, 5, 6, 7))
 
 
+def read_only(archive):
+    """The table, opened so that a condition can't change anything."""
+    return sqlite3.connect("file:%s?mode=ro" % os.path.join(archive, DB).replace("%", "%25").replace("?", "%3f")
+                           .replace("#", "%23"), uri=True)
+
+
+def bad_condition(ex):
+    die("can't use that condition: %s\nSee astro-index --help for the columns." % ex)
+
+
+def uses_measures(where):
+    return any(re.search(r"\b%s\b" % m, where or "", re.I) for m in MEASURES)
+
+
+def matching(archive, target, where):
+    """For astro-stack: (paths of the target's frames that meet the condition, paths of its frames without
+    measurements when the condition needs them, else None)."""
+    db = read_only(archive)
+    try:
+        ok = {p for (p,) in db.execute("select path from light where target = ? and (%s)" % where, (target,))}
+    except (sqlite3.Error, sqlite3.Warning) as ex:
+        bad_condition(ex)
+    return ok, {p for (p,) in db.execute("select path from light where target = ? and fwhm is null", (target,))} \
+        if uses_measures(where) else None
+
+
 def find(archive, target, where, files):
-    db = sqlite3.connect("file:%s?mode=ro" % os.path.join(archive, DB).replace("%", "%25").replace("?", "%3f")
-                         .replace("#", "%23"), uri=True)         # read-only: a condition can't change anything
+    db = read_only(archive)
     cond, args = "(%s)" % (where or "1"), []
     if target:
         cond, args = cond + " and target = ?", [target]
@@ -322,11 +350,10 @@ def find(archive, target, where, files):
             return
         rows = db.execute("""select target, night, site, filter, count(*), sum(hours), avg(altitude), avg(fwhm)
             from light where %s group by folder order by 1, 2, 3, 4""" % cond, args).fetchall()
-        used = [m for m in MEASURES if re.search(r"\b%s\b" % m, where or "")]
         blank = db.execute("select count(*) from light where fwhm is null" + (" and target = ?" if target else ""),
-                           args).fetchone()[0] if used else 0
+                           args).fetchone()[0] if uses_measures(where) else 0
     except (sqlite3.Error, sqlite3.Warning) as ex:
-        die("can't use that condition: %s\nSee astro-index --help for the columns." % ex)
+        bad_condition(ex)
     if rows:
         table(["target", "night", "site", "filter", "frames", "hours", "mean alt", "mean fwhm"],
               [[t, n, s, f, c, "%.2f" % (h or 0), "%.0f" % a if a is not None else "?", "%.2f" % w if w else "-"]
