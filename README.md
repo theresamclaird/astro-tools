@@ -99,6 +99,7 @@ astro-nightly            # ingest -> backup -> stack --changed
 | `astro-process` | Takes a stacked linear image through crop, background extraction, plate-solve, colour calibration and a two-pass stretch in Siril, choosing every stretch setting from the measured sky level, and writes a 16-bit TIFF for Photoshop |
 | `astro-merge-targets` | Merges one target's raw data into another (two objects in one field of view, such as IC 5070 inside the NGC 7000 mosaic), rewriting the manifest, stacking queue and notes, and routing future sessions to the merged target |
 | `astro-dashboard` | A local web dashboard of the archive: hours per target and per site, nights, processed images with side-by-side comparison, and backup status, read live from the folders |
+| `astro-index` | A table of every light frame: hours per target and filter, goals, and finding frames by altitude, Moon or sharpness |
 | `seestar-split-panels` | Groups a mosaic's subs into one folder per panel by clustering their RA/Dec |
 | `seestar-reject-frames` | Finds and sets aside frames spoiled by an obstruction (e.g. a lit tree branch) |
 | `seestar-stack-panels` | Stacks each panel into a master with Siril |
@@ -662,6 +663,46 @@ and point the reverse proxy at it, e.g. Caddy:
 `astro.example.net { reverse_proxy 127.0.0.1:8790 }`. Update with
 `git -C astro-tools pull && docker compose up -d --build`.
 
+### astro-index
+
+```
+astro-index [update] [--rebuild]
+astro-index hours [TARGET]
+astro-index find [TARGET] [--where CONDITION] [--files]
+astro-index goal TARGET FILTER HOURS [--site TAG]
+astro-index goals [TARGET]
+```
+
+Keeps a table of every light frame in the archive and answers questions about it:
+
+```bash
+astro-index hours M42                       # hours per site, filter and exposure, and how much without the Moon
+astro-index goal M42 IRCUT 12 --site TX     # I want 12 hours with the LP filter off, from Texas
+astro-index goals                           # what each goal still needs
+astro-index find M42 --where "filter = 'IRCUT' and moon_alt < 0 and altitude > 35"
+```
+
+- `FILTER` is `LP` or `IRCUT` (what the Seestar uses when its LP filter is off).
+- `--where` takes any SQL condition on `target`, `night`, `site` (`home` or a tag),
+  `scope`, `filter`, `mosaic`, `exposure`, `gain`, `temp`, `time`, `hours`, `altitude`,
+  `moon_alt`, `sun_alt`, `moon_lit` (%), `moon_sep` (degrees from the target), and
+  Siril's measurements `fwhm`, `wfwhm`, `roundness`, `background` and `stars`.
+  `--files` lists the files instead of counting them per night.
+- Hours are what was captured; `astro-stack` leaves out the worst frames.
+
+**The folders stay the source of truth.** The table, `_tools/frames.sqlite`, holds
+nothing that can't be read again: delete it whenever you like. It isn't backed up.
+Goals are in `_tools/goals.tsv`, which is. The first run reads every frame's header,
+which takes a while on a hard drive; you can stop it and carry on later. After that,
+each command reads only the folders that changed.
+
+**Siril's measurements** are kept by `astro-stack` from now on, in
+`<master>.frames.tsv` beside each batch master, and read from `astro-frame-stats`
+reports. Nights stacked before this have none until they're stacked again
+(`--rebuild`) or measured with `astro-frame-stats`. `wfwhm` is relative to the other
+frames of its batch, and `background` depends on filter and exposure, so compare
+those only between like frames; `fwhm` compares anywhere for the same telescope.
+
 ### Mosaics
 
 There are two ways to turn a Seestar mosaic into an image:
@@ -709,6 +750,8 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
   _tools/
     targets.tsv                              optional extra name mappings
     sites.tsv                                observing sites for site tags
+    goals.tsv                                hours wanted per target and filter (astro-index)
+    frames.sqlite                            astro-index's table; can be deleted, not backed up
     site-names.tsv                           optional site names, time zones, SQM and Clear Sky Chart keys (astro-dashboard)
     logs/                                    astro-backup logs
 ```

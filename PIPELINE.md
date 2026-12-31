@@ -96,6 +96,12 @@ What the S30 Pro's frames look like (checked on the first download, November 202
 
 **Don't clear the Seestar yet.** Until step 2 runs, the Seestar holds the only other copy of the night.
 
+### Keeping track of hours
+
+`astro-index hours M42` shows how much you have of each filter, and how much of it was without the Moon. Set goals with `astro-index goal M42 IRCUT 12`, and `astro-index goals` shows what's left to shoot.
+
+Stack LP and IR-cut frames separately, then blend the finished images: they record different light, so one average of both muddies the colour, and the blend lets you choose the balance.
+
 ## Step 2: Back up
 
 `astro-backup` copies the archive to a destination, never deletes anything there, then verifies the files it copied and recopies any that fail (`--full` re-checks the whole copy against `MANIFEST.sha256`). Run it to the backup drive and to the NAS after every ingest.
