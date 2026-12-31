@@ -17,7 +17,8 @@ only to the address it listens on, so other web pages cannot start them.
 Previews of TIFF and FITS files are made on first view and kept in
 ~/.cache/astro-tools/dashboard/ (safe to delete at any time), as are the
 Sky page's weather forecasts and satellite tiles (see weather.py for the
-sources; only site coordinates rounded to about 10 km are sent out). Job logs are
+sources; only site coordinates rounded to about 10 km are sent out) and the
+Explore page's pictures and their places on the sky. Job logs are
 kept in ~/.local/state/astro-tools/dashboard/jobs/.
 
 Listens on 127.0.0.1 only unless --host is given: there is no login. On any
@@ -42,8 +43,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import archive_index  # noqa: E402
+import explore        # noqa: E402
 import jobs           # noqa: E402
 import sky            # noqa: E402
+import placing        # noqa: E402
 import previews       # noqa: E402
 import weather        # noqa: E402
 
@@ -77,6 +80,7 @@ class State:
         self.settings_path = SETTINGS
         self.settings = {}
         self.weather = weather.Weather(os.path.join(CACHE, "weather"))
+        self.frames = explore.Frames()
 
     def load_settings(self):
         try:
@@ -300,6 +304,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, self.state.sky(q))
             if path == "/api/weather":
                 return self.send_json(200, self.state.weather_all())
+            if path == "/api/explore":
+                return self.send_json(200, explore.describe(self.state.archive, self.state.current(), self.state.frames))
+            if path in ("/api/explore/place", "/api/explore/picture"):
+                one = lambda k: q.get(k, [""])[0]
+                return self.explore(one("target"), one("path"), one("w") if path.endswith("picture") else None)
             if path == "/api/wxtile":
                 return self.wxtile(q)
             if path == "/api/jobs/options":
@@ -379,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript",):
             ctype += "; charset=utf-8"
         with open(full, "rb") as fh:
-            self.send(200, fh.read(), ctype, {"Cache-Control": "no-cache"})
+            self.send(200, fh.read(), ctype, {"Cache-Control": "max-age=604800" if rel.startswith("explore/") else "no-cache"})
 
     def file(self, rel):
         """The original file, for the browser-viewable kinds only (JPG/PNG, README, notes)."""
@@ -419,19 +428,47 @@ class Handler(BaseHTTPRequestHandler):
         st = os.stat(full)
         key = hashlib.sha1(("%s|%d|%d|%d|%d" % (full, st.st_size, int(st.st_mtime), width,
                                                 previews.VERSION)).encode()).hexdigest()
-        cpath = os.path.join(CACHE, key[:2], key + ".jpg")
+        body = self.cached(key, ".jpg", lambda: previews.render(full, width))
+        self.send(200, body, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+
+    def cached(self, key, ext, make):
+        """The bytes kept in the cache under this key, made first (once, whoever asks) if they aren't there."""
+        cpath = os.path.join(CACHE, key[:2], key + ext)
         if not os.path.isfile(cpath):
             with self.state.lock_for(key):
                 if not os.path.isfile(cpath):
                     with RENDER_SLOTS:
-                        data = previews.render(full, width)
+                        data = make()
                     os.makedirs(os.path.dirname(cpath), exist_ok=True)
                     tmp = cpath + ".tmp%d" % threading.get_ident()
                     with open(tmp, "wb") as fh:
                         fh.write(data)
                     os.replace(tmp, cpath)
         with open(cpath, "rb") as fh:
-            self.send(200, fh.read(), "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+            return fh.read()
+
+    def explore(self, target, rel, width):
+        """Where a target's picture is on the sky (width None), or the picture itself."""
+        data = self.state.current()
+        t = next((t for t in data["targets"] if t["id"] == target), None)
+        full = safe_path(self.state.archive, rel)
+        if not t or not full or not any(rel in v["paths"] for v in explore.versions(t)):
+            return self.send(404, b"not found")
+        refs = [] if placing.is_fits(full) else \
+            [f for f in (safe_path(self.state.archive, r) for r in explore.references(self.state.archive, data, t, rel)) if f]
+        stamp = lambda f: "%s|%d|%d" % (f, os.stat(f).st_size, int(os.stat(f).st_mtime))
+        key = lambda *more: hashlib.sha1("|".join(["explore", str(placing.VERSION), stamp(full)] + list(more)).encode()).hexdigest()
+        place = json.loads(self.cached(key(*map(stamp, refs)), ".json", lambda: json.dumps(placing.try_place(full, refs)).encode()))
+        if width is None:
+            return self.send_json(200, place)
+        if "corners" not in place:
+            return self.send(404, place["error"].encode())
+        try:
+            size = 360 if int(width) <= 360 else 1500
+        except ValueError:
+            size = 360
+        body = self.cached(key(str(size)), ".webp", lambda: placing.render(full, size, place.get("box")))
+        self.send(200, body, "image/webp", {"Cache-Control": "private, max-age=86400"})
 
 
 def read_config():

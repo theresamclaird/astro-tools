@@ -199,6 +199,7 @@ function render() {
   if (r.name === "target") html += renderTarget(r.arg);
   else if (r.name === "jobs" && !READ_ONLY) html += r.arg ? renderJob(r.arg) : renderJobs();
   else if (r.name === "sky") html += renderSky();
+  else if (r.name === "explore") html += `<div class="page-head"><h1>Explore</h1></div><div id="explore-slot"></div>`;
   else if (r.name === "sessions") html += renderSessions();
   else if (r.name === "backups" && !BACKUP_COPY) html += renderBackups();
   else html += renderOverview();
@@ -488,7 +489,7 @@ function renderTarget(id) {
   return `
   <div class="crumbs"><a href="#/">Overview</a> / ${esc(t.label)}</div>
   <div class="page-head"><div><h1>${esc(t.label)} <span class="secondary" style="font-weight:450">${esc(t.common)}</span></h1>
-    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}</div></div>
+    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}${t.sessions.length ? ` · <a href="#/explore/${encodeURIComponent(t.id)}">See it in the sky</a>` : ""}</div></div>
     <span style="flex:1"></span>${t.sessions.length && JOBS.enabled ? stackControls(t) : ""}</div>
   <div class="tiles">
     <div class="card tile hero"><div class="label">Integration time${S.site !== "all" ? ` · ${esc(siteName(S.site === "home" ? "" : S.site))}` : ""}</div>
@@ -825,6 +826,10 @@ document.addEventListener("keydown", (e) => {
 function bindPage(r) {
   bindJobPage(r);
   if (r.name === "sky") bindSky();
+  if (r.name === "explore") {                                    // explore.js: a target in the address is flown to once
+    Explore.show($("#explore-slot"), r.arg, S.site === "all" ? null : S.site === "home" ? "" : S.site);
+    if (r.arg) { history.replaceState(null, "", "#/explore"); lastPage = "explore/"; }
+  } else Explore.leave();
   $$("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
     const el = document.getElementById(b.dataset.toggleTable); el.hidden = !el.hidden;
     b.textContent = el.hidden ? "Show table" : "Hide table";

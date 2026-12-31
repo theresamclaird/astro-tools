@@ -523,6 +523,22 @@ they would from a terminal.
   (from its `README.txt`; a `final/` folder with the same name inherits them).
   Tick **Compare** on two to four images to view them side by side or, for two,
   with a swipe divider. Comparison links can be bookmarked.
+- **Explore**: the sky as it stood over one of your sites at any moment, with
+  the Earth under it. Rise from the ground to orbit, watch daylight cross the
+  globe, and see your pictures in their places among the stars, filling in as
+  the hours build up. The strip at the top is every night at every site; click
+  one to replay it, with a dot for each exposure along the target's path. Pick
+  a target to fly to it and, where it has several versions (runs, sites or the
+  Seestar's own stack), to compare them lined up on the same stars with
+  **Blink** or the **Split** slider.
+  Finished images carry no position, so they are placed by matching their stars
+  to a stack of the same target, a neighbour or the nights they were made from;
+  a picture that cannot be matched is listed with the reason. The first visit
+  takes a while as each picture is read, placed and drawn once
+  (`tools/dashboard/placing.py`); the results are kept in the cache below.
+  Sites need coordinates in `_tools/sites.tsv`. Nothing is loaded from the
+  internet; the Earth and star data are in `tools/dashboard/static/explore/`
+  (see its `CREDITS.md`). The Earth needs WebGL 2.
 - **Sky**: planning for the next 30 nights at each site. Tonight's Moon (phase,
   rise and set), sunset, astronomical darkness, and the dark window with no
   Moon; a chart of every night's dark-and-moonless hours through the lunar
@@ -597,7 +613,7 @@ Running commands from the page:
 
 A session counts as backed up when nothing in it changed after the start of
 the last complete backup to `ASTRO_NAS`. JPG/PNG/TIFF previews and auto-stretched
-previews of linear FITS stacks are made on first view and cached in
+previews of linear FITS stacks (and Explore's placed pictures) are made on first view and cached in
 `~/.cache/astro-tools/dashboard/` (safe to delete). PSD files are not previewed.
 
 It listens on 127.0.0.1 only, as there is no login. To keep it running, use a
