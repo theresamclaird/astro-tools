@@ -373,3 +373,37 @@ table.plan-table tr.sel td { background: var(--surface-2); }
 .plan-steps { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; }
 .plan-step { width: 200px; }
 .plan-arrow { color: var(--text-muted); padding-top: 1px; }
+
+/* ---------- Explore: dark in both themes, as it is a view of the night sky ---------- */
+.explore { color-scheme: dark; --ink: #ecedee; --dim: #b7bbc0; --line: #3a3e42; --go: #5cc9bd;
+  background: #121416; color: var(--ink); border-radius: var(--radius); padding: 16px; font-size: 15px; line-height: 1.5; }
+.explore [hidden] { display: none !important; }
+.explore .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.explore .gap { flex: 1; }
+.explore .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.explore button, .explore select, .explore input[type=date] { font: inherit; color: var(--ink); background: #191b1d;
+  border: 1px solid var(--line); border-radius: 6px; min-height: 44px; padding: 0 14px; max-width: 100%; }
+.explore button { cursor: pointer; }
+.explore button[aria-pressed=true] { border-color: var(--go); background: #24403e; }
+.explore :focus-visible { outline: 2px solid var(--go); outline-offset: 2px; }
+.explore input[type=range] { accent-color: var(--go); width: 100%; height: 30px; margin: 0; }
+.explore canvas { display: block; width: 100%; }
+#x-view { height: min(60vh, 640px); min-height: 340px; border-radius: 12px; touch-action: none; cursor: grab; margin: 12px 0; }
+#x-archive { margin: 12px 0 8px; cursor: pointer; }
+#x-chart { margin-top: 16px; }
+#x-band { height: 32px; border-radius: 4px; }
+#x-keys, .explore .dim, .explore #x-versions label { font-size: 14px; color: var(--dim); }
+#x-keys { margin-left: auto; }
+#x-keys i { display: inline-block; width: 12px; height: 12px; margin: 0 6px 0 12px; vertical-align: -1px; }
+#x-versions { margin-bottom: 12px; }
+#x-compare { flex: 1 1 260px; }
+#x-compare input { flex: 1 1 120px; width: auto; }
+.explore .sliders { display: grid; grid-template-columns: auto minmax(0, 1fr) 84px; gap: 4px 12px; align-items: center;
+  font-size: 14px; color: var(--dim); }
+.explore .sliders output { text-align: right; font-variant-numeric: tabular-nums; }
+#x-facts { margin: 10px 0 14px; color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; }
+#x-say { min-height: 24px; margin: 8px 0 0; font-size: 14px; color: var(--dim); }
+.explore .note { font-size: 14px; color: #969ba2; margin: 16px 0 0; max-width: 80ch; }
+.explore .check { color: var(--ink); opacity: 1; display: inline-flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.explore .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--go); }
+@media (max-width: 700px) { nav.main { flex-wrap: wrap; } }
