@@ -37,6 +37,7 @@ astro-sxt|py|tools/stack/sxt.py
 astro-moon|py|tools/moon.py
 astro-merge-targets|py|tools/merge_targets.py
 astro-dashboard|py|tools/dashboard/server.py
+astro-index|py|tools/index.py
 seestar-split-panels|py|tools/mosaic/seestar_split_panels.py
 seestar-stack-panels|py|tools/mosaic/seestar_stack_panels.py
 seestar-prep-panels|py|tools/mosaic/seestar_prep_panels.py

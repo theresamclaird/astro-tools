@@ -1,6 +1,7 @@
 #!/bin/bash
 # astro-nightly: the whole routine after a night out, in one command:
 #   astro-ingest  ->  astro-backup  ->  astro-stack --changed
+# and then brings astro-index up to date.
 # Each step runs only if the one before it succeeded, so new data is safely on
 # the NAS before any stacking starts.
 #
@@ -84,4 +85,5 @@ if [ "$STACK" -eq 1 ]; then
 else
   step "3/3 astro-stack skipped (--no-stack); run astro-stack --changed later"
 fi
+echo; "$PY" "$HERE/index.py" update || echo "(astro-index could not be updated; the steps above are done)"
 echo; echo "######## astro-nightly done in $(( ($(date +%s) - t0) / 60 )) min."

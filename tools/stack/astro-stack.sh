@@ -54,6 +54,8 @@
 #   -> debayer to 16-bit files -> plate-solve every frame (install Siril's local
 #      Gaia catalogue: much faster, and immune to online-catalogue outages)
 #   -> check the solve produced registration data (stop if not; nothing deleted)
+#   -> save Siril's measurements of every frame beside the batch master
+#      (<master>.frames.tsv), for astro-index
 #   -> register onto a canvas covering every pointing (-framing=max), dropping
 #      the worst 10% by star sharpness and by sky background
 #   -> stack: winsorized sigma clipping, add+scale normalization, noise weights
@@ -355,6 +357,10 @@ EOF
   # own "N images successfully platesolved" line above is the real solve count.)
   echo "  registration data recorded ($solved entries for $bcount frames)"
   rm -f "$B/work"/light_*.fit
+  # Keep Siril's measurements of every frame (sharpness, sky, stars) for astro-index.
+  # They're a bonus: a problem here never stops a stack.
+  python3 "$HERE/save_measures.py" "$B/work" "$B/measures.tsv" \
+    || echo "  (frame measurements not saved; stacking goes on)"
 
   cat > "$B/register.ssf" <<EOF
 requires 1.4.0
@@ -384,6 +390,7 @@ EOF
   # Store it at once, so a later failure (or a later run) reuses it.
   stored=$(for i in "${!SEL[@]}"; do if [ "${BATCH[$i]:-0}" = "$b" ]; then printf '%s\t%s\n' "$(basename "${SEL[$i]}")" "${CNT[$i]}"; fi; done \
            | "${BM_PY[@]}" add --store "$STORE" --settings "$SETTINGS" --file "$BM" --frames "$reg" --move)
+  if [ -f "$B/measures.tsv" ]; then cp "$B/measures.tsv" "${stored%.fit}.frames.tsv" || true; fi
   USED+=("$stored"); REG_TOTAL=$((REG_TOTAL + reg))
   [ "$KEEP" -eq 1 ] || rm -rf "$B"
   echo "  batch $b done: $stored"

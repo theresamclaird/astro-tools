@@ -45,7 +45,7 @@ echo "=== $(date) backup $SRC -> $DST ($([ "$FULL" -eq 1 ] && echo "full verific
 MARK="$SRC/_tools/verified/$(printf '%s' "$DST" | tr '/: ' '___')"
 COPIED="$(mktemp)"   # files copied in this run, one per line
 
-EXCLUDES=(.Spotlight-V100 .fseventsd .Trashes .DS_Store '._*' '*.partial' 'System Volume Information' '$RECYCLE.BIN' lost+found _tools/logs _tools/stack-queue.tsv _tools/verified incoming)
+EXCLUDES=(.Spotlight-V100 .fseventsd .Trashes .DS_Store '._*' '*.partial' 'System Volume Information' '$RECYCLE.BIN' lost+found _tools/logs _tools/stack-queue.tsv '_tools/frames.sqlite*' _tools/verified incoming)
 NEED=$(du -sk "$SRC/Targets" "$SRC/_tools" | awk '{s+=$1} END{printf "%d", s/1024/1024}')
 # GNU (Linux) and BSD (macOS) tools differ; these work on both.
 if command -v sha256sum >/dev/null 2>&1; then SHA256=(sha256sum); else SHA256=(shasum -a 256); fi
@@ -241,7 +241,7 @@ rm -f "$FAILED" "$COPIED"
 BAD=$(wc -l < "$PROBLEMS" | tr -d ' ')
 
 # Files on the drive that aren't in the manifest yet were copied but not hash-checked
-UNLISTED=$(cd "$SRC" && find Targets _tools -type f ! -name '._*' ! -name '.DS_Store' ! -path '_tools/logs/*' ! -path '_tools/stack-queue.tsv' | \
+UNLISTED=$(cd "$SRC" && find Targets _tools -type f ! -name '._*' ! -name '.DS_Store' ! -path '_tools/logs/*' ! -path '_tools/stack-queue.tsv' ! -path '_tools/frames.sqlite*' | \
   awk 'NR==FNR{ m[substr($0,67)]=1; next } !($0 in m)' MANIFEST.sha256 - | wc -l | tr -d ' ')
 
 if [ "$BAD" -eq 0 ]; then
