@@ -286,6 +286,16 @@ Separating the stars from the nebula or galaxy lets you push its contrast and co
 
 Keep the PSD: the adjustment layers and smart filter can all be changed later without starting over.
 
+## The Moon
+
+1. **Record** in the app's Solar System mode, as video rather than timelapse, with **RAW** on. Several clips of a minute, refocusing between them, beat one long one: on 23 December 2026 the picture softened through a single 67-second clip, and only 2 of the 702 frames worth stacking came from its last quarter.
+2. **Download** the video in the app on the Mac, then run `astro-fetch` soon after: macOS may clear the folder the app keeps videos in.
+3. **Ingest** with `astro-ingest`, checking the night it proposes. It is guessed from the download time; use `--night` if it's wrong.
+4. **Stack** with `astro-moon`. The results are in `Targets/Moon/processing/<night>/`.
+5. **Finish** in Photoshop from `<name>_moon.tif`. A Vibrance boost brings out the blue and brown of the maria.
+
+Shadows show the craters best around first and last quarter, along the line between day and night. A full Moon shows tones and rays but almost no relief.
+
 ## Processing notes
 
 Lessons from processing M31 and NGC 7000 (October 2026).

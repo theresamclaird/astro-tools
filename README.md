@@ -36,8 +36,8 @@ cd ~/src/astro-tools
 
 `install.sh`:
 
-- creates a private Python environment in `.venv/` and installs numpy into it
-  (only the mosaic tools need numpy);
+- creates a private Python environment in `.venv/` and installs numpy,
+  matplotlib and OpenCV into it (for the mosaic tools, the plots and `astro-moon`);
 - writes a small wrapper for each command into `~/.local/bin` (use
   `--bin DIR` to put them elsewhere). The wrappers point back at this
   checkout, so a `git pull` updates the tools without reinstalling;
@@ -97,6 +97,7 @@ astro-nightly            # ingest -> backup -> stack --changed
 | `astro-frame-stats` | Measures every frame of one night (sharpness, roundness, background, star count, by mosaic panel), shows what each filter cut would drop, and optionally stacks the night with several filters to compare |
 | `astro-sxt` | Splits a stretched TIFF into starless and stars images with RC Astro's StarXTerminator (`rc-astro`), ready to layer in Photoshop |
 | `astro-process` | Takes a stacked linear image through crop, background extraction, plate-solve, colour calibration and a two-pass stretch in Siril, choosing every stretch setting from the measured sky level, and writes a 16-bit TIFF for Photoshop |
+| `astro-moon` | Stacks a video of the Moon: keeps the sharpest frames, takes out the shimmer of the air, sharpens, and writes a 16-bit TIFF and a JPG |
 | `astro-merge-targets` | Merges one target's raw data into another (two objects in one field of view, such as IC 5070 inside the NGC 7000 mosaic), rewriting the manifest, stacking queue and notes, and routing future sessions to the merged target |
 | `astro-dashboard` | A local web dashboard of the archive: hours per target and per site, nights, processed images with side-by-side comparison, and backup status, read live from the folders |
 | `seestar-split-panels` | Groups a mosaic's subs into one folder per panel by clustering their RA/Dec |
@@ -111,6 +112,7 @@ Every command takes `--help`.
 
 ```
 astro-ingest [SOURCE ...] [--dry-run] [--yes] [--no-previews] [--archive PATH] [--site TAG]
+             [--night YYYY-MM-DD]
 ```
 
 `SOURCE` is a Seestar `MyWorks` folder (or anything containing Seestar output);
@@ -134,8 +136,15 @@ subfolders are searched. With no `SOURCE`, `ASTRO_SOURCE` is used
   `--site TX` (or `--site home`) sets the site for every frame instead.
 - Extra copies the Seestar app makes as `name_1.fit` are skipped when they're
   identical to `name.fit`.
-- On-scope stacks → `seestar-stacks/`. Moon/Sun video and photos →
-  `Targets/Moon|Sun/raw/<evening-date>_<scope>/`.
+- On-scope stacks → `seestar-stacks/`. Moon, Sun and planet video and photos →
+  `Targets/Moon|Sun|.../raw/<evening-date>_<scope>[-<SITE>]/`.
+- **Videos from the app on a Mac** have a random ID for a name and no date inside,
+  so `Lunar_video/6061CB1C-....mp4` is filed as `2026-12-23-Lunar-6061CB1C.mp4`.
+  The night is a guess from the download time: the evening before, or the same
+  evening after 17:00. It's shown before copying; use `--night` if you downloaded
+  the video later. The scope and site come from an archived light frame of the
+  telescope with the same serial. If there is none (and `sites.tsv` exists), the
+  video isn't copied until you give `--site`.
 - **Target names:** Seestar names are matched to existing folders by catalog id
   (`NGC 7000` → `NGC7000_North-America-Nebula`), with Caldwell and star-name
   aliases (`C 12` → NGC 6946, `Sadr` → IC 1318). An unknown target gets a new
@@ -167,6 +176,12 @@ extra `name_1.fit` copies, and copies the rest with tar over SSH into
 against one computed on the Mac. Nothing on the Mac is changed. Then run
 `astro-ingest <archive>/incoming`.
 
+**Moon, Sun and planet videos** come along too. The app keeps them in
+`Data/tmp/<serial>/MyWorks/Lunar_video/`, which macOS may empty at any time, so
+fetch soon after downloading one. When SOURCE is the app's `Download` folder,
+that folder is searched as well; nothing needs setting up. A video changed in the
+last two minutes is left for the next run, in case it's still downloading.
+
 SOURCE is `host:path` (path relative to the home folder) or a local folder;
 the default is `ASTRO_FETCH` in the config, e.g.
 
@@ -190,7 +205,7 @@ astro-clean deletes a file only if **both** hold:
 
 1. its SHA-256, computed where the file is, equals the `MANIFEST.sha256` entry
    of an archived file with the same name (for an extra copy `name_1.fit`, of
-   `name.fit`), and
+   `name.fit`; for a video under the app's random ID, of any archived file), and
 2. that archived file is older than the start of the last complete, verified
    backup to `ASTRO_NAS`.
 
@@ -464,6 +479,34 @@ starless one rebuilds the original exactly; `--no-unscreen` gives original minus
 starless instead. Images already split are skipped unless `--overwrite`. Set
 `RC_ASTRO` if `rc-astro` isn't on your PATH. `astro-process` runs it on its own
 TIFF when `rc-astro` is installed (`--no-sxt` to skip).
+
+### astro-moon
+
+```
+astro-moon [VIDEO | NIGHT] [--keep 35] [--max-frames 1500] [--scale 1|2]
+           [--sharpen none|light|normal|strong] [--bayer auto|none|PATTERN]
+           [--out DIR] [--overwrite] [--dry-run]
+```
+
+Stacks a video of the Moon. With no argument it takes the newest night in
+`Targets/Moon/raw/` that has a video; give the start of a night's name
+(`2026-12-23`) or a video file to choose. Each video is stacked on its own.
+
+It measures every frame, keeps the sharpest `--keep` percent, lines them up
+(shift and rotation, so long clips are fine), then lines up small patches
+separately to take out the shimmer of the air, and averages them at twice the
+video's size. Any phase works; sharpening eases off at the Moon's edge, where it
+would draw a false bright rim. Frames where the Moon is cut off or dimmed by
+cloud are left out.
+
+Results go to `Targets/Moon/processing/<night>/`: `<name>_moon.tif` (finished,
+16-bit), `<name>_moon_unsharpened.tif` (to sharpen yourself), a `.jpg`, and a
+`.txt` with the settings and measurements. A minute of 4K video takes a few
+minutes and about 4 GB of scratch space (in `ASTRO_WORK` when that is set).
+
+**RAW recordings** (`.avi`) hold more detail than the `.mp4` and are used instead of
+it when both are there. They are recognized and debayered automatically; if the
+Moon comes out orange or blue, give the pattern with `--bayer`.
 
 ### astro-merge-targets
 

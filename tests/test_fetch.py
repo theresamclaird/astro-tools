@@ -134,6 +134,43 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("Nothing new", out.getvalue())
 
+    def test_app_videos(self):
+        """The app keeps videos in Data/tmp, beside the folder the FITS files are in."""
+        data = os.path.join(self.tmp, "com.zwoseestar.iscope", "Data")
+        down = os.path.join(data, "Documents", "LocalCache", "Download")
+        shutil.copytree(self.src, down)
+        lunar = os.path.join(data, "tmp", "bb849c07", "MyWorks", "Lunar_video")
+        name = "6061CB1C-7312-4497-A3A0-C4FBE8B43D1B.mp4"
+        write(os.path.join(lunar, name), b"v" * 500)
+        write(os.path.join(lunar, "0" + name[1:]), b"still downloading")
+        write(os.path.join(data, "tmp", "intro.mp4"), b"one of the app's own clips")
+        write(os.path.join(data, "tmp", "x_sub", "Light_X_10.0s_LP_20261128-220000.fit"), b"partial")
+        old = 1.6e9
+        os.utime(os.path.join(lunar, name), (old, old))
+        os.utime(os.path.join(data, "tmp", "intro.mp4"), (old, old))
+        self.src = down
+        code, out = self.run_fetch()
+        self.assertEqual(code, 0, out)
+        got = {f for f in self.fetched() if "NGC" not in f}
+        self.assertEqual(got, {"bb849c07/MyWorks/Lunar_video/" + name})
+        self.assertEqual(os.path.getmtime(os.path.join(self.dest, "bb849c07/MyWorks/Lunar_video", name)), old)
+        # Once archived, under the name astro-ingest gives it, it is not fetched again
+        shutil.rmtree(self.dest)
+        write(os.path.join(self.arc, "Targets", "Moon", "raw", "2026-12-23_S30-TX", "2026-12-23-Lunar-6061CB1C.mp4"),
+              b"v" * 500)
+        code, out = self.run_fetch()
+        self.assertNotIn(name, " ".join(self.fetched()))
+
+    def test_no_app_videos_folder_is_fine(self):
+        down = os.path.join(self.tmp, "Data", "Documents", "LocalCache", "Download")
+        shutil.copytree(self.src, down)
+        self.src = down
+        code, out = self.run_fetch()
+        self.assertEqual(code, 0, out)
+        self.assertIn("No videos there", out)
+        self.assertEqual(fetch.app_videos("mac:Library/x/Data/Documents/LocalCache/Download/"), "mac:Library/x/Data/tmp")
+        self.assertIsNone(fetch.app_videos("/Volumes/Seestar/MyWorks"))
+
     def test_missing_source(self):
         out = io.StringIO()
         with redirect_stdout(out):
