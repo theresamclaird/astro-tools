@@ -441,7 +441,7 @@ astro-process TARGET [RUN] [--crop X,Y,W,H | --crop deep] [--sensor S] [--filter
               [--whiteref W] [--bg-degree N] [--sky TARGET] [--saturation A]
               [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
               [--desat-cyan A] [--no-sxt] [--set STEP.NAME=VALUE]... [--note TEXT]
-              [--work DIR] [--dry-run] [--recipe broadband|dual-band|galaxy]
+              [--work DIR] [--dry-run] [--recipe broadband|dual-band|galaxy|nebula]
 astro-process TARGET [RUN] --attempt N [--set STEP.NAME=VALUE]... [--from STEP]
               [--edited STEP=FILE]
 astro-process TARGET --list
@@ -518,6 +518,25 @@ and subtract it, and the sky comes out too dark for the outer disk to show.
 
 Attempts that start from a galaxy one use the recipe too. Dust-lane contrast and smaller
 stars are for Photoshop, with the starless and stars files.
+
+**Nebula recipe** (`--recipe nebula`, for IR-cut stacks). The core of M42 is thousands of times
+brighter than the dust around it, so one stretch curve either burns out the core or loses the dust.
+
+- **crop:** `deep`; **background** and **black point:** from dark patches, as in dual-band mode;
+- **hydrogen:** if the target also has an LP stack, aligns it and takes the fine detail of the
+  hydrogen from whichever stack is cleaner. Broad colour stays as the IR-cut stack has it,
+  because the LP filter can't see reflected starlight and would turn blue nebulae purple. The
+  LP stack is left out when it makes the hydrogen less than 1.15x cleaner, when its stars are
+  over 1.25x wider, or when the two don't show the same structure; the README of the attempt
+  says which. `hydrogen.stack` picks a run (default: the newest LP one) or `none`.
+  `hydrogen.amount` (1.6) makes the hydrogen stronger than measured; 1 keeps the measured strength;
+- **stretch:** lifts faint dust, holds down broad brightness separately and adds the detail back
+  on top. `stretch.core` (0.66) is the brightness of the core, `stretch.contrast` (1.4) lifts the
+  outer clouds more when lower, `stretch.detail` (2) is the strength of fine structure,
+  `stretch.color` (1.2) the colour (1 is as measured), and `--sky` (0.05) the sky.
+
+Siril looks up stars online to calibrate the LP stack's colours. If that fails, the run stops;
+run it again later, or add `--set hydrogen.stack=none`.
 
 `--crop deep` (any recipe) keeps the largest rectangle with nearly the lowest noise.
 Use it when single-panel and mosaic nights share a stack, to drop the shallow outer
