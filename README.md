@@ -504,9 +504,14 @@ and subtract it, and the sky comes out too dark for the outer disk to show.
   size) to allow for halo too faint to see, and fits the sky that is left. A plane, or a
   curve where a plane isn't enough;
 - **black point:** per channel, from that same sky, so it is neutral;
+- **blue:** a galaxy's arms are bluer than its core, but seldom blue outright. This moves the
+  disk's average colour toward neutral and widens the differences from it, without changing
+  brightness or the stars outside the galaxy. It goes beyond the measured colour:
+  `--set blue.amount=0` keeps that, 2 is strong;
 - **stretch:** one GHS pass that puts the sky at `stretch.sky` (0.10), with its steepest
   point just above the sky. The rule was fitted to two M31 images stretched by hand. Raise
-  it to lift the outer disk more;
+  it to lift the outer disk more. `stretch.fade` (0.5) is how far bright areas fade toward
+  white: at 0 they keep their full colour, and a core looks burnt orange;
 - **sky:** then darkened to `--sky` (default 0.05) with a black point, which leaves the galaxy
   lifted. `--sky 0.1` keeps the sky as the stretch left it;
 - **saturation:** 0.25.

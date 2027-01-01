@@ -94,7 +94,10 @@ The galaxy recipe differs from broadband in these steps:
   background  a surface fitted only to sky outside the galaxy and its faint halo. Siril's
               automatic samples land on the halo and subtract part of it
   offset      black point set separately for each channel from the same sky, so it is neutral
-  stretch     05_stretch: one GHS pass, luminance, b 6, HP 0.95, SP just above the sky, with D
+  blue        04_blue: moves the disk's average colour toward neutral and widens the differences
+              from it, so the arms turn blue. Goes beyond the measured colour; 0 turns it off
+  stretch     05_stretch: one GHS pass, b 6, HP 0.95, SP just above the sky. stretch.fade sets how
+              far bright areas fade toward white instead of keeping their full colour. D is
               solved to put the sky at stretch.sky (0.10); there is no stretch2
   sky         black point that darkens the sky to sky.level, which keeps the galaxy lifted
   saturation  gentler
@@ -119,7 +122,7 @@ import sxt  # noqa: E402
 
 
 # Part of every stored step's fingerprint: raise it when a change here alters any result
-VERSION = 1
+VERSION = 2
 
 
 def die(msg):
@@ -490,6 +493,48 @@ def galaxy_crop(data):
     return x, y, w, h
 
 
+def enlarge(a, h, w, top=0, block=SKY_BLOCK):
+    """Values at block centres, spread smoothly over h x w pixels starting `top` rows down."""
+    def near(n, size, first):
+        t = np.clip((np.arange(first, first + n) + 0.5) / block - 0.5, 0, size - 1)
+        i = np.minimum(t.astype(int), max(size - 2, 0))
+        return i, np.minimum(i + 1, size - 1), (t - i).astype(np.float32)
+    i, j, u = near(h, a.shape[0], top)
+    k, m, v = near(w, a.shape[1], 0)
+    a = a.astype(np.float32)
+    rows = a[i] * (1 - u)[:, None] + a[j] * u[:, None]
+    return rows[:, k] * (1 - v) + rows[:, m] * v
+
+
+def arm_colour(med, gap, noise, amount):
+    """Gain per block for red, green and blue that brings out the blue of a galaxy's arms.
+
+    A galaxy is bluer in its arms than in its core, but seldom blue outright. This moves the average
+    colour of the disk toward neutral and widens the differences from it. It works on block medians,
+    so it follows the galaxy and not its stars, and fades out where the galaxy is lost in the noise.
+    Returns (gains, sky level of each channel, the disk's red, green and blue relative to green), or
+    None when there is no disk to measure: the galaxy is small, or a bright red star outshines it."""
+    sky, galaxy = sky_around_galaxy(med, gap, 1, GALAXY["background"]["margin"].default)
+    if galaxy.sum() < 30:
+        return None
+    level = [float(np.median(m[sky])) for m in med]
+    light = np.stack([box_mean(box_mean(m - v, 1), 1) for m, v in zip(med, level)])
+    total = light.mean(axis=0)
+    low, high = np.percentile(total[galaxy], (25, 75))
+    disk = galaxy & (total > low) & (total < high)
+    weight = np.clip((total / noise - 1) / 4, 0, 1)
+    weight = weight * weight * (3 - 2 * weight) * box_mean(box_mean(grow(galaxy, 3).astype(float), 2), 2)
+    gains, ratios = [], []
+    for c in light:
+        ratio = np.clip(c / np.maximum(light[1], 1e-9), 0.3, 3)
+        ratios.append(float(np.median(ratio[disk])))
+        new = (1 + 0.5 * amount) * (np.log(ratio) - 0.6 * amount * np.log(ratios[-1]))
+        gains.append(weight * (new - np.log(ratio)))
+    if ratios[0] > 1.45 or ratios[2] < 0.65:         # redder than any disk: the glow of a bright star
+        return None
+    return np.stack(gains), level, ratios
+
+
 def sky_surface(med, sky, degree):
     """Polynomial coefficients of the sky, per channel, and the evenness of what is left."""
     terms = np.stack([np.outer(y, x) for y, x in surface(sky.shape, degree)], axis=-1)
@@ -626,11 +671,12 @@ GALAXY = {
                    "margin": S(0.15, number(0, 2), "how far past the visible galaxy to stay clear, as a fraction of its size")},
     "color": BROADBAND["color"],
     "offset": {"blackpoint": S("auto", or_auto(numbers(3, 0, 1)), "black points R,G,B")},
+    "blue": {"amount": S(1.0, number(0, 3), "how much to bring out the blue of the arms; 0 keeps the measured colour")},
     "stretch": {"sky": S(0.10, UNIT, "sky brightness the stretch aims for; higher lifts the galaxy more"),
                 "D": S("auto", or_auto(D_RANGE), "strength; auto solves it for stretch.sky"),
                 "b": S(6.0, number(0.1, 15), "focus"),
                 "SP": S("auto", or_auto(UNIT), "where the stretch is steepest"), "HP": S(0.95, UNIT, "highlight protection"),
-                "channels": S("luminance", choice("luminance", "each"), "stretch the luminance, or each channel")},
+                "fade": S(0.5, UNIT, "how far bright areas fade toward white; 0 keeps their full colour")},
     "sky": {"level": S(0.05, UNIT, "final sky brightness, darkened after the stretch so the galaxy stays lifted")},
     "saturation": {"amount": S(0.25, UNIT, "0 skips it")},
     "stars": STARS,
@@ -917,6 +963,37 @@ def galaxy_offset_step(work, prev, s):
     return out
 
 
+LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
+def galaxy_blue_step(work, prev, s):
+    """Bring out the blue of the arms, leaving brightness and the stars outside the galaxy alone."""
+    if s["amount"] == 0:
+        work.note("04 colour left as measured")
+        return prev
+    data = read_fits(prev)
+    found = arm_colour(*sky_blocks(data), pixel_noise(data), s["amount"])
+    if found is None:
+        work.note("04 colour left as measured: found no disk large enough to tell arms from core")
+        return prev
+    gains, level, ratios = found
+    level = np.array(level, np.float32)[:, None, None]
+    for top in range(0, data.shape[1], 512):
+        part = data[:, top:top + 512]
+        light = part - level
+        gain = np.stack([np.exp(enlarge(g, part.shape[1], part.shape[2], top)) for g in gains])
+        new = np.where(light > 0, light * gain, light)
+        before, after = (np.tensordot(LUMINANCE, v, 1) for v in (light, new))
+        new *= np.where((before > 0) & (after > 0), before / np.maximum(after, 1e-9), 1)
+        part[...] = np.where(part == 0, 0, np.clip(new + level, 0, 1))
+    out = work.path(".fit")
+    write_like(prev, out, data)
+    work.values.update(disk_red=ratios[0], disk_blue=ratios[2])
+    work.note("04 blue: disk measured at R/G %.2f, B/G %.2f; moved toward neutral and its colour differences widened (amount %g)"
+              % (ratios[0], ratios[2], s["amount"]))
+    return out
+
+
 def galaxy_stretch_step(work, prev, s):
     """One stretch that lifts the faint outer disk and halo while keeping the core below white."""
     data = read_fits(prev)
@@ -929,12 +1006,26 @@ def galaxy_stretch_step(work, prev, s):
         d = solve_d(sky, s["sky"], b, sp, hp)
     if s["D"] != "auto":
         d = s["D"]
-    out, _ = work.siril(prev, ["ght -D=%.3f -B=%g -SP=%.6f -LP=0 -HP=%.2f %s"
-                               % (d, b, sp, hp, "-independent" if s["channels"] == "each" else "-human")])
+    # Stretching the luminance keeps every colour, so the brightest parts end up the most strongly
+    # coloured and a core looks burnt. Stretching each channel fades them toward white. Mix the two.
+    ght = "ght -D=%.3f -B=%g -SP=%.6f -LP=0 -HP=%.2f " % (d, b, sp, hp)
+    commands, mixed = [], None
+    for share, how in ((1 - s["fade"], "-human"), (s["fade"], "-independent")):
+        if share == 0:
+            continue
+        out, _ = work.siril(prev, [ght + how])
+        commands += work.commands
+        if share < 1:
+            image = read_fits(out) * np.float32(share)
+            mixed = image if mixed is None else mixed + image
+    if mixed is not None:
+        write_like(prev, out, mixed)
+        commands.append("(mixed %g to %g)" % (1 - s["fade"], s["fade"]))
+    work.commands = commands
     got = work.sky_levels(read_fits(out))
     work.values.update(sky=sky, D=d, SP=sp, sky_after=got)
-    work.note("05 stretch: sky %.6f -> GHS D=%.2f b=%g SP=%.6f LP=0 HP=%.2f, %s; sky now R/G/B %s (target %.2f)"
-              % (sky, d, b, sp, hp, "each channel" if s["channels"] == "each" else "luminance", " ".join("%.3f" % v for v in got), s["sky"]))
+    work.note("05 stretch: sky %.6f -> GHS D=%.2f b=%g SP=%.6f LP=0 HP=%.2f, fade %g; sky now R/G/B %s (target %.2f)"
+              % (sky, d, b, sp, hp, s["fade"], " ".join("%.3f" % v for v in got), s["sky"]))
     return out
 
 
@@ -982,7 +1073,8 @@ STEPS = {
                   ("color", "03_spcc", dual_color_step), ("offset", "04_offset", dual_offset_step),
                   ("stretch", "05_stretch", dual_stretch_step), ("saturation", "08_final", saturation_step)],
     "galaxy": [("crop", "01_crop", crop_step), ("background", "02_bg", galaxy_background_step), ("color", "03_spcc", color_step),
-               ("offset", "04_offset", galaxy_offset_step), ("stretch", "05_stretch", galaxy_stretch_step), ("sky", "07_stretched", galaxy_sky_step),
+               ("offset", "04_offset", galaxy_offset_step), ("blue", "04_blue", galaxy_blue_step),
+               ("stretch", "05_stretch", galaxy_stretch_step), ("sky", "07_stretched", galaxy_sky_step),
                ("saturation", "08_final", saturation_step)],
 }
 
@@ -1339,7 +1431,7 @@ def main():
         for k, v in names.items():
             if k in settings.get(step, {}):
                 settings[step][k] = v
-    before = json.loads(json.dumps(settings))
+    before = base["settings"] if base else json.loads(json.dumps(settings))
     changed = [change(settings, mode, c) for c in shortcuts(a, mode) + a.sets]
     if mode == "galaxy" and is_dual_band(hdr, run) and settings["color"]["filter"] == GALAXY["color"]["filter"].default:
         die("this stack was shot through the LP filter; the galaxy recipe is for IR-cut stacks.\n"
