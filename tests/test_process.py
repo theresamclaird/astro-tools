@@ -267,12 +267,18 @@ class ProcessTest(unittest.TestCase):
         self.assertEqual(self.script().count("\nght "), 1)
         t = self.attempt(1)
         self.assertEqual((t["mode"], t["steps"][1]["values"]["degree"]), ("galaxy", 1))
+        dark = self.result("07_stretched")                               # then the sky is darkened, and the halo still shows
+        np.testing.assert_allclose(np.median(dark[:, gal < 1e-5], axis=1), .05, atol=.012)
+        self.assertGreater(np.median(dark[1][(gal > 1.5e-4) & (gal < 3e-4)]) - .05, .9 * (halo - .10))
+        r = self.again("--attempt", "1", "--sky", "0.1")
+        self.assertIn("reuse crop background color offset stretch; run sky saturation", r.stdout)
+        self.assertIn("no black point needed", r.stdout)
 
     def test_galaxy_recipe_carries_over_and_resumes(self):
         self.run_process("a_IRCUT", galaxy_field()[0], "--recipe", "galaxy")
         first = self.attempt(1)
         r = self.again("--attempt", "1", "--set", "saturation.amount=0.4")
-        self.assertIn("reuse crop background color offset stretch; run saturation", r.stdout)
+        self.assertIn("reuse crop background color offset stretch sky; run saturation", r.stdout)
         shutil.rmtree(os.path.join(self.tmp, "work"))
         r = self.again("--attempt", "1", "--from", "offset")
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -287,7 +293,7 @@ class ProcessTest(unittest.TestCase):
         shutil.copyfile(self.stored("03_spcc"), mine)
         r = self.again("--attempt", "1", "--edited", "color=" + mine)
         self.assertEqual(r.returncode, 0, r.stdout)
-        one, two = (self.attempt(n)["steps"][-2]["values"] for n in (1, 2))
+        one, two = (next(p for p in self.attempt(n)["steps"] if p["step"] == "stretch")["values"] for n in (1, 2))
         self.assertAlmostEqual(one["D"], two["D"], delta=.1)
 
     def test_galaxy_recipe_refuses_lp_stacks(self):

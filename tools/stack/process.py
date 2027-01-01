@@ -50,8 +50,8 @@ Shortcuts for common settings:
            names exactly.
   --bg-degree  (background.degree) polynomial degree (default 2, dual-band 1, galaxy auto;
            0 = skip)
-  --sky    (sky.level, or stretch.sky for dual-band and galaxy) final sky brightness, 0-1
-           (default 0.10, dual-band 0.08)
+  --sky    (sky.level, dual-band stretch.sky) final sky brightness, 0-1 (default 0.10,
+           dual-band 0.08, galaxy 0.05)
   --saturation  (saturation.amount) default 0.5, dual-band 0.3 on reds only, galaxy 0.25;
            0 = skip
   --ha / --oiii
@@ -93,7 +93,8 @@ The galaxy recipe differs from broadband in these steps:
               automatic samples land on the halo and subtract part of it
   offset      black point set separately for each channel from the same sky, so it is neutral
   stretch     05_stretch: one GHS pass, luminance, b 6, HP 0.95, SP just above the sky, with D
-              solved to put the sky at stretch.sky; there is no stretch2 or sky step
+              solved to put the sky at stretch.sky (0.10); there is no stretch2
+  sky         black point that darkens the sky to sky.level, which keeps the galaxy lifted
   saturation  gentler
 
 Each attempt is a folder, processing/<run>/attempt-NNN/, holding the TIFFs, README.txt (the
@@ -597,11 +598,12 @@ GALAXY = {
                    "margin": S(0.15, number(0, 2), "how far past the visible galaxy to stay clear, as a fraction of its size")},
     "color": BROADBAND["color"],
     "offset": {"blackpoint": S("auto", or_auto(numbers(3, 0, 1)), "black points R,G,B")},
-    "stretch": {"sky": S(0.10, UNIT, "brightness of the sky after the stretch"),
+    "stretch": {"sky": S(0.10, UNIT, "sky brightness the stretch aims for; higher lifts the galaxy more"),
                 "D": S("auto", or_auto(D_RANGE), "strength; auto solves it for stretch.sky"),
                 "b": S(6.0, number(0.1, 15), "focus"),
                 "SP": S("auto", or_auto(UNIT), "where the stretch is steepest"), "HP": S(0.95, UNIT, "highlight protection"),
                 "channels": S("luminance", choice("luminance", "each"), "stretch the luminance, or each channel")},
+    "sky": {"level": S(0.05, UNIT, "final sky brightness, darkened after the stretch so the galaxy stays lifted")},
     "saturation": {"amount": S(0.25, UNIT, "0 skips it")},
     "stars": STARS,
 }
@@ -908,6 +910,26 @@ def galaxy_stretch_step(work, prev, s):
     return out
 
 
+def galaxy_sky_step(work, prev, s):
+    """Darken the sky after the stretch. Asking the stretch for a darker sky would dim the galaxy as well."""
+    data = read_fits(prev)
+    sky = float(np.median(work.sky_levels(data)))
+    bp = max(0.0, (sky - s["level"]) / (1 - s["level"])) if s["level"] < 1 else 0.0
+    limit = float(np.quantile(data[:, ::4, ::4].min(axis=0), 0.03))  # never clip more than 3% of pixels
+    if bp > limit:
+        work.note("    (black point limited by clipping: %.5f -> %.5f)" % (bp, limit))
+        bp = max(0.0, limit)
+    work.values.update(sky=sky, blackpoint=bp)
+    if bp < 0.002:
+        work.note("07 sky %.3f: no black point needed for %.2f" % (sky, s["level"]))
+        return prev
+    out, _ = work.siril(prev, ["linstretch -BP=%.6f -clipmode=clip" % bp])
+    got = work.sky_levels(read_fits(out))
+    work.values["sky_after"] = got
+    work.note("07 sky %.3f -> black point %.3f; sky now R/G/B %s (target %.2f)" % (sky, bp, " ".join("%.3f" % v for v in got), s["level"]))
+    return out
+
+
 def saturation_step(work, prev, s):
     """Saturation, and the TIFF."""
     lines, cyan = [], s.get("desat_cyan", 0)
@@ -932,7 +954,7 @@ STEPS = {
                   ("color", "03_spcc", dual_color_step), ("offset", "04_offset", dual_offset_step),
                   ("stretch", "05_stretch", dual_stretch_step), ("saturation", "08_final", saturation_step)],
     "galaxy": [("crop", "01_crop", crop_step), ("background", "02_bg", galaxy_background_step), ("color", "03_spcc", color_step),
-               ("offset", "04_offset", galaxy_offset_step), ("stretch", "05_stretch", galaxy_stretch_step),
+               ("offset", "04_offset", galaxy_offset_step), ("stretch", "05_stretch", galaxy_stretch_step), ("sky", "07_stretched", galaxy_sky_step),
                ("saturation", "08_final", saturation_step)],
 }
 
@@ -1209,7 +1231,7 @@ def shortcuts(a, mode):
     """The options that stand for a setting, as STEP.NAME=VALUE."""
     names = [("crop", "crop.area"), ("bg_degree", "background.degree"), ("sensor", "color.sensor"),
              ("filter", "color.filter"), ("whiteref", "color.whiteref"), ("saturation", "saturation.amount"),
-             ("sky", "sky.level" if mode == "broadband" else "stretch.sky")]
+             ("sky", "stretch.sky" if mode == "dual-band" else "sky.level")]
     if mode == "dual-band":
         names += [("ha", "color.ha"), ("oiii", "color.oiii"), ("desat_cyan", "saturation.desat_cyan")]
     return ["%s=%s" % (name, getattr(a, opt)) for opt, name in names if getattr(a, opt) is not None] + \
