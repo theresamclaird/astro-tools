@@ -19,6 +19,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools", "dashboard"))
 import archive_index  # noqa: E402
 import jobs  # noqa: E402
+import index  # noqa: E402
 
 INGEST = """#!/usr/bin/env python3
 import os, sys
@@ -157,6 +158,40 @@ class JobsTest(unittest.TestCase):
         with unittest.mock.patch.object(jobs, "seestar_mounts", lambda: []):
             with self.assertRaises(jobs.JobError):
                 self.mgr.start("clean", {"source": "seestar", "dry_run": True}, self.data())
+
+    def test_stack_chosen_frames(self):
+        t = "M31_Andromeda-Galaxy"
+        raw = os.path.join(self.arc, "Targets", t, "raw", "2026-12-01_S30-TX_LP")
+        for i in range(60):
+            write(os.path.join(raw, "Light_M 31_30.0s_LP_20261201-20%02d00.fit" % i), "x", 0o644)
+        c = {"group": "S30-TX_LP", "skip": ["2026-12-09"]}
+        with self.assertRaises(jobs.JobError) as cm:                           # no table of frames yet
+            self.mgr.start("stack", {"target": t, "criteria": c}, self.data())
+        self.assertEqual(cm.exception.status, 503)
+        db = index.connect(self.arc)
+        index.update(db, self.arc, quiet=True)
+        db.close()
+        j = self.mgr.start("stack", {"target": t, "criteria": c, "name": "Not the 9th", "dry_run": True}, self.data())
+        self.assertIn("Not the 9th", j["label"])
+        self.assertTrue(wait_for(lambda: "start" in self.log(j["id"])))
+        args = self.log(j["id"])
+        self.assertIn("night not in ('2026-12-09')", args)
+        self.assertIn("-not-the-9th-", args)
+        self.assertIn("--dry-run", args)
+        self.mgr.cancel(j["id"])
+        self.wait_done(j["id"])
+        for bad in (dict(c, skip=["2026-12-01"]), dict(c, group="S50_LP"), dict(c, alt_min="1 or 1"), "all"):
+            with self.subTest(bad), self.assertRaises(jobs.JobError):
+                self.mgr.start("stack", {"target": t, "criteria": bad}, self.data())
+
+    def test_stack_plan_summary(self):
+        s = jobs.summarize("stack", "dry", """
+1200 frames (10.0 h), 30 GB raw, scope/filter S30-TX_IRCUT, exposure: 30 s
+2 stored master(s) reused, 1 new batch(es) to stack, 3 master(s) in the result
+Scratch: /x  (~80 GB needed at peak for the largest new batch, 900 GB free)
+""")
+        self.assertEqual((s["frames"], s["hours"], s["stacks"], s["reused"], s["batches"], s["need_gb"], s["free_gb"]),
+                         (1200, 10.0, 1, 2, 1, 80, 900))
 
     def test_stack_one_scope_filter_of_a_mixed_target(self):
         raw = os.path.join(self.arc, "Targets", "M31_Andromeda-Galaxy", "raw")

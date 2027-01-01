@@ -32,6 +32,7 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ import jobs           # noqa: E402
 import sky            # noqa: E402
 import placing        # noqa: E402
 import previews       # noqa: E402
+import stacking       # noqa: E402
 import weather        # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
@@ -81,6 +83,7 @@ class State:
         self.settings = {}
         self.weather = weather.Weather(os.path.join(CACHE, "weather"))
         self.frames = explore.Frames()
+        self.table = stacking.Table(archive)
 
     def load_settings(self):
         try:
@@ -309,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/explore/place", "/api/explore/picture"):
                 one = lambda k: q.get(k, [""])[0]
                 return self.explore(one("target"), one("path"), one("w") if path.endswith("picture") else None)
+            if path in ("/api/stack", "/api/stack/check"):
+                return self.stack(path.endswith("check"), q)
             if path == "/api/wxtile":
                 return self.wxtile(q)
             if path == "/api/jobs/options":
@@ -361,6 +366,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/jobs/([\w-]+)/cancel$", path)
             if m:
                 return self.send_json(200, self.state.jobs.cancel(m.group(1)))
+            if path == "/api/selections":
+                return self.send_json(200, stacking.save(self.state.archive, body.get("name"), body.get("criteria")))
+            if path == "/api/selections/delete":
+                stacking.delete(self.state.archive, body.get("id"))
+                return self.send_json(200, {})
             if path == "/api/settings/retired":
                 self.state.set_retired(str(body.get("dest", "")), bool(body.get("retired")))
                 return self.send_json(200, {"retired_destinations": self.state.settings["retired_destinations"]})
@@ -446,6 +456,31 @@ class Handler(BaseHTTPRequestHandler):
                     os.replace(tmp, cpath)
         with open(cpath, "rb") as fh:
             return fh.read()
+
+    def stack(self, check, q):
+        """The frames of a target for the Stack page, or the count and command for criteria (as JSON in c)."""
+        state, one = self.state, lambda k: q.get(k, [""])[0]
+        reading = state.table.refresh(state.actions)
+        db = None
+        try:
+            try:
+                db = state.table.open()
+            except jobs.JobError:
+                if reading:                                # the first time: every header is read
+                    return self.send_json(200, {"reading": True, "frames": []})
+                raise
+            if check:
+                return self.send_json(200, stacking.check(db, json.loads(one("c") or "null"), one("name")))
+            sites = {s["tag"]: s for s in state.current()["sites"]}
+            return self.send_json(200, {"reading": reading, "frames": stacking.frames(db, one("target"), sites),
+                                        "selections": stacking.load(state.archive)})
+        except ValueError:
+            return self.send_json(400, {"error": "bad request"})
+        except sqlite3.OperationalError as ex:             # being written to, or a condition it can't use
+            return self.send_json(503, {"error": "The table of frames is busy: %s" % ex})
+        finally:
+            if db:
+                db.close()
 
     def explore(self, target, rel, width):
         """Where a target's picture is on the sky (width None), or the picture itself."""

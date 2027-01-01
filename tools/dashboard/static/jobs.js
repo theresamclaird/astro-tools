@@ -188,6 +188,10 @@ const ACTIONS = {
     title: target ? `Stack ${target}${group ? ` (${group.replace("_", " ")})` : ""}?` : "Stack all queued nights?", ok: "Start stacking",
     html: `<p>Runs Siril on ${target ? `every ${group ? `<b>${esc(group.replace("_", " "))}</b> ` : ""}night of <b>${esc(target)}</b>` : "every target with queued nights"}: plate-solve, register, stack. This can take hours and uses up to hundreds of GB of scratch space in <span class="mono">${esc(S.data.work || "ASTRO_WORK")}</span>.</p>
       <p class="muted">Results go to each target's <span class="mono">processing/</span> folder. Use “Preview” first to see what would be stacked.</p>` }),
+  stackChosen: ({ target, criteria, name }, s) => startJob("stack", { target, criteria, name }, {
+    title: `Stack ${s.frames ? `${fmtInt(s.frames)} frames` : "this selection"}${name ? ` as “${name}”` : ""}?`, ok: "Start stacking",
+    html: `<p>Runs Siril on the frames of <b>${esc(target)}</b> you chose: plate-solve, register, stack. This can take hours. Frames that arrived since the check are taken in if they fit.</p>
+      <p class="muted">The result goes to the target's <span class="mono">processing/</span> folder, and its README records the rule.</p>` }),
   nightly: (source, dry, noBackup) => startJob("nightly", { source, dry_run: dry, no_backup: noBackup }, dry ? null : {
     title: "Run the nightly routine?", ok: "Run",
     html: `<p>Ingest from ${source === "seestar" ? "the Seestar" : "<span class=\"mono\">incoming/</span>"} without asking, then ${noBackup ? "" : `back up to ${esc(destName(S.data.backup_primary))}, then `}stack every queued night. Each step runs only if the one before it succeeded.</p>` }),
@@ -358,7 +362,11 @@ function jobOutcomeHTML(j) {
       ${ok ? `<div class="form-row">${actionBtn("Check what can be cleaned up", () => ACTIONS.cleanCheck("default"))}</div>` : ""}`);
   } else if (j.kind === "stack" && j.dry_run && ok) {
     const g = j.params.group;
-    rows.push(`<div class="form-row">${actionBtn(j.params.target ? `Stack ${j.params.target}${g ? ` (${g.replace("_", " ")})` : ""}` : "Stack all queued nights", () => ACTIONS.stack(j.params.target || "", false, g), { primary: true })}</div>`);
+    if (s.frames) rows.push(`<div class="outcome-big">${fmtInt(s.frames)} frames${s.stacks === 1 ? ` <small>(${s.hours} h)</small>` : ""}</div>
+      <div class="secondary">${s.stacks > 1 ? `in ${s.stacks} stacks · ` : ""}${fmtInt(s.batches)} new batch${s.batches === 1 ? "" : "es"} to run${s.reused ? `, ${fmtInt(s.reused)} reused from earlier stacks` : ""}${s.need_gb ? ` · needs about ${fmtInt(s.need_gb)} GB, ${fmtInt(s.free_gb)} GB free` : ""}</div>
+      ${s.need_gb > s.free_gb ? `<p>${status("warning", "Not enough free disk space for the largest batch")}</p>` : ""}`);
+    if (j.params.criteria) rows.push(`<div class="form-row">${actionBtn(s.frames ? `Stack these ${fmtInt(s.frames)} frames` : "Stack this selection", () => ACTIONS.stackChosen(j.params, s), { primary: true })}<a class="btn small" href="#/stack/${encodeURIComponent(j.params.target)}">Change the selection</a></div>`);
+    else rows.push(`<div class="form-row">${actionBtn(j.params.target ? `Stack ${j.params.target}${g ? ` (${g.replace("_", " ")})` : ""}` : "Stack all queued nights", () => ACTIONS.stack(j.params.target || "", false, g), { primary: true })}</div>`);
   } else if (j.kind === "nightly" && j.dry_run && ok) {
     rows.push(`<div class="form-row">${actionBtn("Run the nightly routine", () => ACTIONS.nightly(src, false, !!j.params.no_backup), { primary: true })}</div>`);
   }

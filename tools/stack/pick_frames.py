@@ -71,7 +71,7 @@ def main():
         ok, unmeasured = matching(a.archive, target, a.where)
         path = lambda n, f: "Targets/%s/raw/%s/%s" % (target, n, f)
         if unmeasured:
-            blank = sum(path(n, f) in unmeasured for n, files in nights.items() for f in files
+            blank = sum(path(n, f) in unmeasured and path(n, f) not in ok for n, files in nights.items() for f in files
                         if not wanted or exposure(f) in wanted)
             if blank:
                 out("NOTE", "WARNING: %d frame(s) are left out because Siril hasn't measured them yet. Stack these nights "

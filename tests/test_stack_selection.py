@@ -128,8 +128,9 @@ class SelectionTest(unittest.TestCase):
     def test_where_on_measurements(self):
         self.night("2026-12-30_S30-TX_LP", "2026-12-30T20:00", 8, 30)
         self.assertIn("No frames selected", self.stack("--where", "fwhm < 5", code=3))
-        out = self.stack("--dry-run", "--where", "fwhm < 5 or gain = 200")
-        self.assertIn("8 frame(s) are left out because Siril hasn't measured them", out)
+        out = self.stack("--dry-run", "--where", "fwhm < 5 or path <> (select max(path) from frames)")
+        self.assertIn("WARNING: 1 frame(s) are left out because Siril hasn't measured them", out)
+        self.assertNotIn("measured", self.stack("--dry-run", "--where", "fwhm < 5 or fwhm is null"))   # kept, so no warning
         self.stack()                                                          # measures them: 7.5 down to 1.5 px
         self.stack("--where", "fwhm < 6")
         (files,) = self.given()
