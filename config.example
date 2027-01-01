@@ -16,7 +16,8 @@ ASTRO_NAS=nas:/volume1/homes/youruser/Astrophotography
 # Leave it commented out on Linux: the Seestar mounts in different places
 # (/run/media/$USER/..., or gvfs over MTP) and astro-ingest finds it itself.
 # ASTRO_SOURCE=/Volumes/Seestar/MyWorks
-# Scratch space for astro-stack's intermediate files (a fast local disk, not the archive)
+# Scratch space for the intermediate files of astro-stack and astro-process (a fast local disk,
+# not the archive)
 # ASTRO_WORK=/data/astro-work
 # On Linux the archive drive mounts elsewhere, e.g.:
 # ASTRO_ARCHIVE=/run/media/youruser/Astro
