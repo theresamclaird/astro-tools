@@ -1,77 +1,113 @@
 #!/usr/bin/env python3
 """astro-process: take a stacked linear image to a stretched 16-bit TIFF with Siril,
-choosing every stretch setting from the measured sky level.
+choosing every stretch setting from the measured sky level. Every run is kept as a
+numbered attempt, and a new attempt can start from an earlier one.
 
   astro-process TARGET [RUN] [--crop X,Y,W,H | --crop deep] [--sensor S] [--filter F]
                 [--whiteref W] [--bg-degree N] [--sky TARGET] [--saturation A]
                 [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
-                [--desat-cyan A] [--no-sxt] [--dry-run]
+                [--desat-cyan A] [--no-sxt] [--set STEP.NAME=VALUE]... [--note TEXT]
+                [--work DIR] [--dry-run]
+  astro-process TARGET [RUN] --attempt N [--set STEP.NAME=VALUE]... [--from STEP]
+                [--edited STEP=FILE]
+  astro-process TARGET --list
+  astro-process TARGET [RUN] --settings
 
   TARGET   target folder or unique prefix (M31)
   RUN      processing/ run folder or unique prefix (default: the newest one that
-           holds a *_linear.fit, e.g. 2026-10-18_siril-all)
-  --crop   crop rectangle in stack pixels, or "deep": the largest rectangle with
-           nearly the lowest noise, which drops the shallow outer panels and seams
+           holds a *_linear.fit, e.g. 2026-10-18_siril-all; with --attempt, the
+           attempt's own)
+
+Attempts:
+  --attempt N  start from attempt N: its settings, with any changes you give. Only the
+           steps a change affects are run again. With RUN, apply them to another stack
+  --set    change one setting, e.g. --set stretch.D=2.5 (repeat for more). "auto"
+           goes back to measuring it. --settings lists them all
+  --from   run this step and the ones after it again even if their results are stored
+  --edited use your own file as the result of a step, e.g. --edited background=my.fit
+           after removing the gradient by hand in Siril, and carry on from there.
+           Later attempts that start from this one keep it; "--edited none" drops it
+  --note   a few words to remember the attempt by
+  --list   list the target's attempts
+  --settings  list the settings for this stack, and their defaults
+  --work   scratch folder for the stored steps (default $ASTRO_WORK, else
+           /data/astro-work). Deleting it is safe: steps are made again when needed
+
+Shortcuts for common settings:
+  --crop   (crop.area) crop rectangle in Siril's pixels, or "deep": the largest rectangle
+           with nearly the lowest noise, which drops the shallow outer panels and seams
            when single-panel and mosaic nights are stacked together
            (default: trim the empty canvas edges)
   --sensor / --filter / --whiteref
-           SPCC settings (defaults: the sensor of the scope named in the stack's
-           header, "UV/IR Block", "Average Spiral Galaxy"). Must match Siril's
+           (color.*) SPCC settings (defaults: the sensor of the scope named in the
+           stack's header, "UV/IR Block", "Average Spiral Galaxy"). Must match Siril's
            names exactly.
-  --bg-degree  background-extraction polynomial degree (default 2, dual-band 1;
-           0 = skip)
-  --sky    final sky brightness, 0-1 (default 0.10, dual-band 0.08)
-  --saturation  colour saturation amount (default 0.5, dual-band 0.3 on reds only;
-           0 = skip)
+  --bg-degree  (background.degree) polynomial degree (default 2, dual-band 1; 0 = skip)
+  --sky    (sky.level, dual-band stretch.sky) final sky brightness, 0-1 (default 0.10,
+           dual-band 0.08)
+  --saturation  (saturation.amount) default 0.5, dual-band 0.3 on reds only; 0 = skip
   --dual-band / --no-dual-band
            force dual-band mode on or off (default: on when the stack's FILTER is LP
            or the run name ends in _LP)
   --ha / --oiii
-           dual-band filter passbands, centre and width in nm (defaults 656.3,20 and
-           500.7,30)
-  --desat-cyan  dual-band only: reduce cyan by this amount, 0-1 (default 0). Tames the
-           cyan glare of bright stars, but also mutes real OIII, so leave it off
-           for nebulae that have some
-  --no-sxt skip StarXTerminator even when rc-astro is installed
+           (color.ha, color.oiii) dual-band filter passbands, centre and width in nm
+           (defaults 656.3,20 and 500.7,30)
+  --desat-cyan  (saturation.desat_cyan) dual-band only: reduce cyan by this amount, 0-1
+           (default 0). Tames the cyan glare of bright stars, but also mutes real OIII,
+           so leave it off for nebulae that have some
+  --no-sxt (stars.split=no) skip StarXTerminator even when rc-astro is installed
 
-Steps, each saved as its own FITS in processing/<run>/auto/ so you can pick up
-from any of them in Siril:
-  01_crop        crop (given rectangle, or trimmed to the area with data)
-  02_bg          background extraction (polynomial; samples placed automatically)
-  03_spcc        plate-solve + spectrophotometric colour calibration
-  04_offset      black point per channel, just below the sky (removes the grey
-                 offset background extraction leaves; without it colour washes out)
-  05_stretch1    GHS, luminance: SP just above the sky, D 3, b 6, HP 0.95
-  06_stretch2    GHS, luminance: SP above the new sky, LP at the sky, D 2, b 4
-  07_stretched   black point so the sky sits at --sky, clipping <= 0.1%
-  08_final       saturation; also written as a 16-bit TIFF for Photoshop
-  then, if RC Astro's rc-astro is installed, StarXTerminator splits the TIFF
-  into <tiff>_starless.tif and <tiff>_stars.tif (see astro-sxt)
+Steps, by the name --set, --from and --edited use. Each is saved as its own FITS in the
+scratch folder, so you can open any of them in Siril:
+  crop        01_crop       given rectangle, or trimmed to the area with data
+  background  02_bg         background extraction (polynomial; samples placed automatically)
+  color       03_spcc       plate-solve + spectrophotometric colour calibration
+  offset      04_offset     black point per channel, just below the sky (removes the grey
+                            offset background extraction leaves; without it colour washes out)
+  stretch     05_stretch1   GHS, luminance: SP just above the sky, D 3, b 6, HP 0.95
+  stretch2    06_stretch2   GHS, luminance: SP above the new sky, LP at the sky, D 2, b 4
+  sky         07_stretched  black point so the sky sits at sky.level, clipping <= 0.1%
+  saturation  08_final      saturation; also written as a 16-bit TIFF for Photoshop
+  stars       then, if RC Astro's rc-astro is installed, StarXTerminator splits the TIFF
+              into <tiff>_starless.tif and <tiff>_stars.tif (see astro-sxt)
 
 Dual-band mode (nights shot through the LP filter) differs in these steps:
-  02_bg          plane fitted only to dark patches without excess H-alpha. Siril's
-                 automatic samples land on faint nebula and subtract it.
-  03_spcc        SPCC in narrowband mode (--filter NAME uses that filter instead)
-  04_offset      black point set separately for each channel from the same dark
-                 patches, so the dark dust is neutral and faint H-alpha stays red
-  05_stretch     one GHS pass, luminance, b 12, HP 0.95, with D solved to put the dark
-                 patches at --sky; there is no step 06 or 07. SP is just above the sky for
-                 faint nebulae; for bright ones such as M42 it is lower, and each channel
-                 is stretched separately, to keep their detail
-  08_final       saturation on reds only
+  background  plane fitted only to dark patches without excess H-alpha. Siril's
+              automatic samples land on faint nebula and subtract it.
+  color       SPCC in narrowband mode (--filter NAME uses that filter instead)
+  offset      black point set separately for each channel from the same dark
+              patches, so the dark dust is neutral and faint H-alpha stays red
+  stretch     05_stretch: one GHS pass, luminance, b 12, HP 0.95, with D solved to put the
+              dark patches at stretch.sky; there is no stretch2 or sky step. SP is just
+              above the sky for faint nebulae; for bright ones such as M42 it is lower, and
+              each channel is stretched separately, to keep their detail
+  saturation  on reds only
 
-The sky level is measured after every step (median of the dimmest half of the
-image, which is sky on galaxy fields; the dark patches in dual-band mode), and the values used are written to
-auto/README.txt. It's a consistent starting point, not a replacement for judging
-the result: open 07 or 08 in Siril and adjust from there.
+Each attempt is a folder, processing/<run>/attempt-NNN/, holding the TIFFs, README.txt (the
+steps and the values used), attempt.json (the same for programs, with the software versions)
+and any file of your own it used. Numbers run across all of the target's stacks.
+
+The sky level is measured after every step (median of the dimmest half of the image, which
+is sky on galaxy fields; the dark patches in dual-band mode). Settings left on "auto" are
+measured again when an earlier step changes; ones you set stay as you set them. The result
+is a consistent starting point, not a replacement for judging it.
 """
-import argparse, glob, os, re, shutil, subprocess, sys, datetime
+import argparse, collections, contextlib, datetime, fcntl, glob, hashlib, json, os, re, shutil
+import subprocess, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from frame_stats import find_siril, find_dir, die  # noqa: E402
+from frame_stats import find_siril, find_dir  # noqa: E402
 import sxt  # noqa: E402
+
+
+# Part of every stored step's fingerprint: raise it when a change here alters any result
+VERSION = 1
+
+
+def die(msg):
+    sys.exit("astro-process: " + msg)
 
 
 # ---------------------------------------------------------------- FITS I/O
@@ -358,274 +394,815 @@ def q(s):
     return '"%s"' % s
 
 
-# ---------------------------------------------------------------- processing steps
+# ---------------------------------------------------------------- settings
+
+def number(lo, hi, kind=float):
+    def parse(s):
+        try:
+            v = kind(s)
+        except ValueError:
+            v = None
+        if v is None or not lo <= v <= hi:
+            raise ValueError("expected a %snumber from %g to %g" % ("whole " if kind is int else "", lo, hi))
+        return v
+    return parse
+
+
+def choice(*options):
+    def parse(s):
+        if s not in options:
+            raise ValueError("expected " + " or ".join(options))
+        return s
+    return parse
+
+
+def or_auto(parse):
+    return lambda s: s if s == "auto" else parse(s)
+
+
+def numbers(n, lo, hi, kind=float):
+    def parse(s):
+        parts = s.split(",")
+        if len(parts) != n:
+            raise ValueError("expected %d numbers with commas between" % n)
+        return [number(lo, hi, kind)(p) for p in parts]
+    return parse
+
+
+def area(s):
+    if s in ("auto", "deep"):
+        return s
+    x, y, w, h = numbers(4, 0, 10 ** 6, int)(s)
+    if not (w and h):
+        raise ValueError("the width and height can't be 0")
+    return [x, y, w, h]
+
+
+def band(s):
+    try:
+        return list(passband(s))
+    except argparse.ArgumentTypeError as e:
+        raise ValueError(str(e))
+
+
+def name_text(s):
+    if not s or '"' in s:
+        raise ValueError("expected a name")
+    return s
+
+
+Setting = collections.namedtuple("Setting", "default parse help")
+S = Setting
+UNIT, D_RANGE, B_RANGE = number(0, 1), number(0, 10), number(-5, 15)
+CROP = {"area": S("auto", area, "auto, deep, or X,Y,W,H in Siril's pixels")}
+STARS = {"split": S("yes", choice("yes", "no"), "split off the stars with StarXTerminator")}
+BROADBAND = {
+    "crop": CROP,
+    "background": {"degree": S(2, number(0, 4, int), "polynomial degree; 0 skips the step"),
+                   "samples": S(20, number(1, 100, int), "samples per line"),
+                   "tolerance": S(2.0, number(0, 100), "how far above the sky a sample may be; lower avoids a galaxy's halo")},
+    "color": {"sensor": S("auto", name_text, "Siril's name for the sensor; auto takes it from the scope"),
+              "filter": S("UV/IR Block", name_text, "Siril's name for the filter"),
+              "whiteref": S("Average Spiral Galaxy", name_text, "Siril's name for the white reference")},
+    "offset": {"blackpoint": S("auto", or_auto(UNIT), "black point, all channels; 0 skips the step")},
+    "stretch": {"D": S(3.0, D_RANGE, "strength; 0 skips the step"), "b": S(6.0, B_RANGE, "focus"),
+                "SP": S("auto", or_auto(UNIT), "where the stretch is steepest"), "HP": S(0.95, UNIT, "highlight protection")},
+    "stretch2": {"D": S(2.0, D_RANGE, "strength; 0 skips the step"), "b": S(4.0, B_RANGE, "focus"),
+                 "SP": S("auto", or_auto(UNIT), "where the stretch is steepest"),
+                 "LP": S("auto", or_auto(UNIT), "shadow protection"), "HP": S(0.95, UNIT, "highlight protection")},
+    "sky": {"level": S(0.10, UNIT, "final sky brightness")},
+    "saturation": {"amount": S(0.5, UNIT, "0 skips it")},
+    "stars": STARS,
+}
+DUAL = {
+    "crop": CROP,
+    "background": {"degree": S(1, number(0, 4, int), "polynomial degree; 0 skips the step")},
+    "color": {"sensor": BROADBAND["color"]["sensor"],
+              "filter": S("auto", name_text, "Siril's name for the filter; auto uses ha and oiii"),
+              "whiteref": S("Average Spiral Galaxy", name_text, "white reference, used only with a named filter"),
+              "ha": S([656.3, 20.0], band, "H-alpha passband: centre,width in nm"),
+              "oiii": S([500.7, 30.0], band, "OIII passband: centre,width in nm")},
+    "offset": {"blackpoint": S("auto", or_auto(numbers(3, 0, 1)), "black points R,G,B")},
+    "stretch": {"sky": S(0.08, UNIT, "brightness of the dark patches after the stretch"),
+                "D": S("auto", or_auto(D_RANGE), "strength; auto solves it for stretch.sky"),
+                "b": S(12.0, number(0.1, 15), "focus"),
+                "SP": S("auto", or_auto(UNIT), "where the stretch is steepest"), "HP": S(0.95, UNIT, "highlight protection"),
+                "channels": S("auto", choice("auto", "luminance", "each"), "stretch the luminance, or each channel")},
+    "saturation": {"amount": S(0.3, UNIT, "reds only; 0 skips it"), "desat_cyan": S(0.0, UNIT, "how much to mute cyan")},
+    "stars": STARS,
+}
+TABLES = {"broadband": BROADBAND, "dual-band": DUAL}
+
+
+def defaults(mode):
+    return {step: {k: v.default for k, v in names.items()} for step, names in TABLES[mode].items()}
+
+
+def change(settings, mode, text):
+    """Apply one STEP.NAME=VALUE. Returns "step.name"."""
+    name, eq, value = text.partition("=")
+    step, _, key = name.strip().partition(".")
+    table = TABLES[mode]
+    if not eq or key not in table.get(step, {}):
+        die("--set %s: %s. In %s mode the settings are:\n  %s" % (
+            text, "no such setting" if eq else "expected STEP.NAME=VALUE", mode,
+            "\n  ".join(" ".join("%s.%s" % (s, k) for k in names) for s, names in table.items())))
+    value = value.strip()
+    if value == "default":
+        settings[step][key] = table[step][key].default
+    else:
+        try:
+            settings[step][key] = table[step][key].parse(value)
+        except ValueError as e:
+            die("--set %s: %s" % (text, e))
+    return "%s.%s" % (step, key)
+
+
+def show(v):
+    return ",".join("%g" % x for x in v) if isinstance(v, list) else "%g" % v if isinstance(v, (int, float)) else v
+
+
+def differences(new, old):
+    """["stretch.D 3 -> 2.5", ...]"""
+    return ["%s.%s %s -> %s" % (step, k, show(old.get(step, {}).get(k, "(new)")), show(v))
+            for step in new for k, v in new[step].items() if old.get(step, {}).get(k) != v]
+
+
+# ---------------------------------------------------------------- the steps
+#
+# A step takes the path of the image so far and its own settings, and returns the path of
+# the new image: work.siril() runs Siril commands on it, work.note() adds to README.txt, and
+# work.values keeps what was measured. Returning the path it was given means "nothing to do".
+
+def crop_step(work, prev, s):
+    data = read_fits(prev)
+    fixed = isinstance(s["area"], list)
+    x, y, w, h = s["area"] if fixed else deep_crop(data) if s["area"] == "deep" else auto_crop(data)
+    work.note("01 crop: x=%d y=%d w=%d h=%d (from %dx%d)" % (x, y, w, h, data.shape[2], data.shape[1]))
+    # Siril's crop y can count from the top or the bottom of the array depending on the
+    # file's row order. A rectangle you give is in Siril's own coordinates; for a measured
+    # one, take the direction that returns the pixels that were measured.
+    want = None if fixed else data[:, y:y + h, x:x + w][:, ::8, ::8]
+    for yy in ([y] if fixed else [data.shape[1] - y - h, y]):
+        out, _ = work.siril(prev, ["crop %d %d %d %d" % (x, yy, w, h)])
+        got = read_fits(out)[:, ::8, ::8]
+        if want is None or (got.shape == want.shape and np.allclose(got, want, atol=1e-6)):
+            break
+    else:
+        die("Siril's crop didn't return the measured area; pass --crop X,Y,W,H")
+    work.values["area"] = [x, yy, w, h]
+    empty = float((got == 0).all(axis=0).mean())
+    if empty > 0.001:
+        work.note("    note: %.1f%% of the crop is still empty canvas; pass --crop X,Y,W,H" % (100 * empty))
+    return out
+
+
+def background_step(work, prev, s):
+    if s["degree"] == 0:
+        work.note("02 background extraction skipped")
+        return prev
+    out, _ = work.siril(prev, ["subsky %d -samples=%d -tolerance=%s" % (s["degree"], s["samples"], s["tolerance"])])
+    work.note("02 background extraction: polynomial degree %d, automatic samples" % s["degree"])
+    return out
+
+
+def color_step(work, prev, s):
+    sensor = work.sensor if s["sensor"] == "auto" else s["sensor"]
+    out, txt = work.siril(prev, ["platesolve", "spcc %s %s %s" % (
+        q("-oscsensor=" + sensor), q("-oscfilter=" + s["filter"]), q("-whiteref=" + s["whiteref"]))])
+    work.note("03 plate-solve + SPCC (%s / %s / %s)%s" % (sensor, s["filter"], s["whiteref"], spcc_factors(txt)))
+    return out
+
 
 def spcc_factors(txt):
     m = re.findall(r"K([012]):\s*([0-9.]+)", txt)
     return ("; factors " + " ".join(v for _, v in m[:3])) if m else ""
 
 
-def broadband_steps(siril, auto, prev, a, sensor, note, log):
-    """Steps 02-07 for the IR-cut filter. Returns the stretched FITS."""
-    filt = a.filter or "UV/IR Block"
-    # 02 background
-    if a.bg_degree > 0:
-        out, _ = siril_step(siril, auto, "02_bg", ["load " + q(prev), "subsky %d -samples=20 -tolerance=2.0" % a.bg_degree,
-                                                    "save " + q(os.path.join(auto, "02_bg"))], log)
-        note("02 background extraction: polynomial degree %d, automatic samples" % a.bg_degree)
-        prev = out
-    # 03 plate-solve + SPCC
-    out, txt = siril_step(siril, auto, "03_spcc", [
-        "load " + q(prev), "platesolve",
-        "spcc %s %s %s" % (q("-oscsensor=" + sensor), q("-oscfilter=" + filt), q("-whiteref=" + a.whiteref)),
-        "save " + q(os.path.join(auto, "03_spcc"))], log)
-    note("03 plate-solve + SPCC (%s / %s / %s)%s" % (sensor, filt, a.whiteref, spcc_factors(txt)))
-    prev = out
-
-    # 04 offset: per-channel black point just below the sky
+def offset_step(work, prev, s):
+    """Per-channel black point just below the sky."""
     sky, sig, chans, _ = sky_stats(read_fits(prev))
-    bp = max(0.0, min(chans) - 5 * sig)
-    note("    sky after SPCC: %.5f (noise %.5f; R/G/B %s)" % (sky, sig, " ".join("%.5f" % c for c in chans)))
-    if bp > 0:
-        out, _ = siril_step(siril, auto, "04_offset", ["load " + q(prev), "linstretch -BP=%.6f" % bp,
-                                                       "save " + q(os.path.join(auto, "04_offset"))], log)
-        note("04 black point (per channel): %.5f" % bp)
-        prev = out
-    else:
-        note("04 no offset to remove")
+    bp = max(0.0, min(chans) - 5 * sig) if s["blackpoint"] == "auto" else s["blackpoint"]
+    work.note("    sky after SPCC: %.5f (noise %.5f; R/G/B %s)" % (sky, sig, " ".join("%.5f" % c for c in chans)))
+    work.values["blackpoint"] = bp
+    if bp == 0:
+        work.note("04 no offset to remove")
+        return prev
+    out, _ = work.siril(prev, ["linstretch -BP=%.6f" % bp])
+    work.note("04 black point (per channel): %.5f" % bp)
+    return out
 
-    # 05 first stretch
+
+def stretch_step(work, prev, s):
+    if s["D"] == 0:
+        work.note("05 stretch 1 skipped")
+        return prev
     sky, sig, _, _ = sky_stats(read_fits(prev))
-    sp = max(0.0, sky) + max(4 * sig, 0.002)
-    out, _ = siril_step(siril, auto, "05_stretch1", ["load " + q(prev),
-                        "ght -D=3 -B=6 -SP=%.6f -LP=0 -HP=0.95 -human" % sp,
-                        "save " + q(os.path.join(auto, "05_stretch1"))], log)
-    note("05 stretch 1: sky %.5f -> GHS D=3 b=6 SP=%.5f LP=0 HP=0.95" % (sky, sp))
-    prev = out
-
-    # 06 second stretch
-    sky, sig, _, _ = sky_stats(read_fits(prev))
-    sp2, lp2 = sky * 1.3, sky
-    out, _ = siril_step(siril, auto, "06_stretch2", ["load " + q(prev),
-                        "ght -D=2 -B=4 -SP=%.6f -LP=%.6f -HP=0.95 -human" % (sp2, lp2),
-                        "save " + q(os.path.join(auto, "06_stretch2"))], log)
-    note("06 stretch 2: sky %.5f -> GHS D=2 b=4 SP=%.5f LP=%.5f HP=0.95" % (sky, sp2, lp2))
-    prev = out
-
-    # 07 final black point
-    data = read_fits(prev)
-    sky, sig, _, lum = sky_stats(data)
-    del data
-    if sky > a.sky:
-        bp = (sky - a.sky) / (1 - a.sky)
-        limit = float(np.quantile(lum, 0.001))  # never clip more than 0.1%
-        if bp > limit:
-            note("    (black point limited by clipping: %.5f -> %.5f)" % (bp, limit))
-            bp = limit
-        out, _ = siril_step(siril, auto, "07_stretched", ["load " + q(prev), "linstretch -BP=%.6f" % bp,
-                                                          "save " + q(os.path.join(auto, "07_stretched"))], log)
-        note("07 sky %.5f -> black point %.5f (target sky %.2f)" % (sky, bp, a.sky))
-        prev = out
-    else:
-        note("07 sky %.5f already at or below %.2f; no black point" % (sky, a.sky))
-        shutil.copyfile(prev, os.path.join(auto, "07_stretched.fit"))
-        prev = os.path.join(auto, "07_stretched.fit")
-
-    return prev
+    sp = max(0.0, sky) + max(4 * sig, 0.002) if s["SP"] == "auto" else s["SP"]
+    out, _ = work.siril(prev, ["ght -D=%g -B=%g -SP=%.6f -LP=0 -HP=%g -human" % (s["D"], s["b"], sp, s["HP"])])
+    work.values.update(sky=sky, SP=sp)
+    work.note("05 stretch 1: sky %.5f -> GHS D=%g b=%g SP=%.5f LP=0 HP=%g" % (sky, s["D"], s["b"], sp, s["HP"]))
+    return out
 
 
-def dual_band_steps(siril, auto, prev, a, sensor, note, log):
-    """Steps 02-05 for the dual-band (LP) filter. Returns the stretched FITS."""
+def stretch2_step(work, prev, s):
+    if s["D"] == 0:
+        work.note("06 stretch 2 skipped")
+        return prev
+    sky, _, _, _ = sky_stats(read_fits(prev))
+    sp = sky * 1.3 if s["SP"] == "auto" else s["SP"]
+    lp = min(sky, sp) if s["LP"] == "auto" else s["LP"]
+    out, _ = work.siril(prev, ["ght -D=%g -B=%g -SP=%.6f -LP=%.6f -HP=%g -human" % (s["D"], s["b"], sp, lp, s["HP"])])
+    work.values.update(sky=sky, SP=sp, LP=lp)
+    work.note("06 stretch 2: sky %.5f -> GHS D=%g b=%g SP=%.5f LP=%.5f HP=%g" % (sky, s["D"], s["b"], sp, lp, s["HP"]))
+    return out
+
+
+def sky_step(work, prev, s):
+    """Final black point."""
+    sky, _, _, lum = sky_stats(read_fits(prev))
+    work.values["sky"] = sky
+    if sky <= s["level"]:
+        work.note("07 sky %.5f already at or below %.2f; no black point" % (sky, s["level"]))
+        return prev
+    bp = (sky - s["level"]) / (1 - s["level"]) if s["level"] < 1 else 0.0
+    limit = float(np.quantile(lum, 0.001))  # never clip more than 0.1%
+    if bp > limit:
+        work.note("    (black point limited by clipping: %.5f -> %.5f)" % (bp, limit))
+        bp = limit
+    out, _ = work.siril(prev, ["linstretch -BP=%.6f" % bp])
+    work.values["blackpoint"] = bp
+    work.note("07 sky %.5f -> black point %.5f (target sky %.2f)" % (sky, bp, s["level"]))
+    return out
+
+
+def dual_background_step(work, prev, s):
     data = read_fits(prev)
     if data.shape[0] != 3:
         die("dual-band mode needs a colour stack")
-    pts = dark_patches(data)
-    # 02 background
-    if a.bg_degree > 0:
-        bg = fit_background(data, pts, a.bg_degree)
-        out = os.path.join(auto, "02_bg.fit")
-        write_like(prev, out, data - bg)
-        note("02 background: degree %d through %d dark patches; removed (peak to peak) R/G/B %s"
-             % (a.bg_degree, len(pts), " ".join("%.6f" % np.ptp(c) for c in bg)))
-        prev = out
-        del bg
-    del data
+    pts = work.dark_patches(data)
+    if s["degree"] == 0:
+        work.note("02 background extraction skipped")
+        return prev
+    bg = fit_background(data, pts, s["degree"])
+    out = work.path(".fit")
+    write_like(prev, out, data - bg)
+    work.note("02 background: degree %d through %d dark patches; removed (peak to peak) R/G/B %s"
+              % (s["degree"], len(pts), " ".join("%.6f" % np.ptp(c) for c in bg)))
+    return out
 
-    # 03 plate-solve + SPCC
+
+def dual_color_step(work, prev, s):
+    sensor = work.sensor if s["sensor"] == "auto" else s["sensor"]
     args = [q("-oscsensor=" + sensor)]
-    if a.filter:
-        args += [q("-oscfilter=" + a.filter), q("-whiteref=" + a.whiteref)]
-        desc = a.filter
+    if s["filter"] != "auto":
+        args += [q("-oscfilter=" + s["filter"]), q("-whiteref=" + s["whiteref"])]
+        desc = s["filter"]
     else:
         args.append("-narrowband")
-        for ch, (wl, bw) in (("r", a.ha), ("g", a.oiii), ("b", a.oiii)):
+        for ch, (wl, bw) in (("r", s["ha"]), ("g", s["oiii"]), ("b", s["oiii"])):
             args.append("-%swl=%g -%sbw=%g" % (ch, wl, ch, bw))
-        desc = "narrowband, Ha %g/%g nm, OIII %g/%g nm" % (a.ha + a.oiii)
-    out, txt = siril_step(siril, auto, "03_spcc", [
-        "load " + q(prev), "platesolve -force", "spcc " + " ".join(args),
-        "save " + q(os.path.join(auto, "03_spcc"))], log)
-    note("03 plate-solve + SPCC (%s; %s)%s" % (sensor, desc, spcc_factors(txt)))
-    prev = out
-
-    # 04 black point per channel, the same distance below the dark patches in each
-    data = read_fits(prev)
-    dark = np.median(box_medians(data, pts, 24), axis=0)
-    sig = pixel_noise(data)
-    low = [float(np.quantile(c[::4, ::4][c[::4, ::4] != 0], 0.001)) for c in data]
-    gap = max([8 * sig] + [d - v for d, v in zip(dark, low)])  # clip at most 0.1%
-    bps = [max(0.0, float(d) - gap) for d in dark]
-    note("    dark patches after SPCC: R/G/B %s (noise %.6f)" % (" ".join("%.6f" % d for d in dark), sig))
-    out, _ = siril_step(siril, auto, "04_offset", ["load " + q(prev)] + [
-        "linstretch -BP=%.7f -clipmode=clip %s" % (bp, ch) for bp, ch in zip(bps, "RGB") if bp > 0] + [
-        "save " + q(os.path.join(auto, "04_offset"))], log)
-    note("04 black points R/G/B: %s" % " ".join("%.6f" % bp for bp in bps))
-    prev = out
-
-    # 05 one stretch, set by the measured sky and the brightness of the nebula
-    data = read_fits(prev)
-    sky = float(np.median(box_medians(data, pts, 24)))
-    b, hp, noise, bright = 12, 0.95, pixel_noise(data), nebula_levels(data)
-    del data
-    d, sp = choose_stretch(sky, noise, bright, a.sky, b, hp)
-    very_bright = sp < sky
-    if sp < sky + 4.4 * noise:
-        note("    bright nebula: a gentler stretch, to keep its detail (SP lowered from %.6f to %.6f)"
-             % (sky + 4.5 * noise, sp))
-    out, _ = siril_step(siril, auto, "05_stretch", ["load " + q(prev),
-                        # Stretching the luminance keeps faint H-alpha red, but burns out the red of a very
-                        # bright nebula; stretching each channel turns it pink instead and keeps its detail.
-                        "ght -D=%.3f -B=%d -SP=%.6f -LP=0 -HP=%.2f %s"
-                        % (d, b, sp, hp, "-independent" if very_bright else "-human"),
-                        "save " + q(os.path.join(auto, "05_stretch"))], log)
-    got = np.median(box_medians(read_fits(out), pts, 24), axis=0)
-    note("05 stretch: sky %.6f -> GHS D=%.2f b=%d SP=%.6f LP=0 HP=%.2f, %s; dark patches now R/G/B %s (target %.2f)"
-         % (sky, d, b, sp, hp, "each channel" if very_bright else "luminance",
-            " ".join("%.3f" % v for v in got), a.sky))
+        desc = "narrowband, Ha %g/%g nm, OIII %g/%g nm" % tuple(s["ha"] + s["oiii"])
+    out, txt = work.siril(prev, ["platesolve -force", "spcc " + " ".join(args)])
+    work.note("03 plate-solve + SPCC (%s; %s)%s" % (sensor, desc, spcc_factors(txt)))
     return out
+
+
+def dual_offset_step(work, prev, s):
+    """Black point per channel, the same distance below the dark patches in each."""
+    data = read_fits(prev)
+    if s["blackpoint"] == "auto":
+        dark = np.median(box_medians(data, work.dark_patches(data), 24), axis=0)
+        sig = pixel_noise(data)
+        low = [float(np.quantile(c[::4, ::4][c[::4, ::4] != 0], 0.001)) for c in data]
+        gap = max([8 * sig] + [d - v for d, v in zip(dark, low)])  # clip at most 0.1%
+        bps = [max(0.0, float(d) - gap) for d in dark]
+        work.note("    dark patches after SPCC: R/G/B %s (noise %.6f)" % (" ".join("%.6f" % d for d in dark), sig))
+    else:
+        bps = s["blackpoint"]
+    work.values["blackpoint"] = bps
+    out, _ = work.siril(prev, ["linstretch -BP=%.7f -clipmode=clip %s" % (bp, ch) for bp, ch in zip(bps, "RGB") if bp > 0])
+    work.note("04 black points R/G/B: %s" % " ".join("%.6f" % bp for bp in bps))
+    return out
+
+
+def dual_stretch_step(work, prev, s):
+    """One stretch, set by the measured sky and the brightness of the nebula."""
+    data = read_fits(prev)
+    pts = work.dark_patches(data)
+    sky = float(np.median(box_medians(data, pts, 24)))
+    b, hp, noise, bright = s["b"], s["HP"], pixel_noise(data), nebula_levels(data)
+    del data
+    d, sp = choose_stretch(sky, noise, bright, s["sky"], b, hp)
+    if s["SP"] != "auto":
+        sp = s["SP"]
+        d = solve_d(sky, s["sky"], b, sp, hp)
+    elif sp < sky + 4.4 * noise:
+        work.note("    bright nebula: a gentler stretch, to keep its detail (SP lowered from %.6f to %.6f)"
+                  % (sky + 4.5 * noise, sp))
+    if s["D"] != "auto":
+        d = s["D"]
+    each = sp < sky if s["channels"] == "auto" else s["channels"] == "each"
+    # Stretching the luminance keeps faint H-alpha red, but burns out the red of a very
+    # bright nebula; stretching each channel turns it pink instead and keeps its detail.
+    out, _ = work.siril(prev, ["ght -D=%.3f -B=%g -SP=%.6f -LP=0 -HP=%.2f %s"
+                               % (d, b, sp, hp, "-independent" if each else "-human")])
+    got = np.median(box_medians(read_fits(out), pts, 24), axis=0)
+    work.values.update(sky=sky, D=d, SP=sp, channels="each" if each else "luminance", sky_after=got.tolist())
+    work.note("05 stretch: sky %.6f -> GHS D=%.2f b=%g SP=%.6f LP=0 HP=%.2f, %s; dark patches now R/G/B %s (target %.2f)"
+              % (sky, d, b, sp, hp, "each channel" if each else "luminance", " ".join("%.3f" % v for v in got), s["sky"]))
+    return out
+
+
+def saturation_step(work, prev, s):
+    """Saturation, and the TIFF."""
+    lines, cyan = [], s.get("desat_cyan", 0)
+    if cyan > 0:  # hue ranges: 3 = cyan, 2 = yellow to cyan, 0 = pink to orange
+        lines += ["satu %.3f 0 3" % -cyan, "satu %.3f 0 2" % (-cyan / 2)]
+    if s["amount"] > 0:
+        lines.append("satu %.3f 1.0%s" % (s["amount"], " 0" if "desat_cyan" in s else ""))
+    out, _ = work.siril(prev, lines, tiff=True)
+    sky, _, chans, _ = sky_stats(read_fits(out))
+    work.values["sky"] = sky
+    work.note("08 saturation %.2f; final sky %.4f (R/G/B %s)" % (s["amount"], sky, " ".join("%.4f" % c for c in chans)))
+    return out
+
+
+# step name, file name, function. "stars" isn't here: it works on the finished TIFF, in the attempt's folder.
+STEPS = {
+    "broadband": [("crop", "01_crop", crop_step), ("background", "02_bg", background_step), ("color", "03_spcc", color_step),
+                  ("offset", "04_offset", offset_step), ("stretch", "05_stretch1", stretch_step),
+                  ("stretch2", "06_stretch2", stretch2_step), ("sky", "07_stretched", sky_step),
+                  ("saturation", "08_final", saturation_step)],
+    "dual-band": [("crop", "01_crop", crop_step), ("background", "02_bg", dual_background_step),
+                  ("color", "03_spcc", dual_color_step), ("offset", "04_offset", dual_offset_step),
+                  ("stretch", "05_stretch", dual_stretch_step), ("saturation", "08_final", saturation_step)],
+}
+
+
+# ---------------------------------------------------------------- running and storing steps
+
+def digest(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def file_digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def plan(mode, settings, sensor, start, siril_version, edited=None):
+    """[{step, file, run, key}]: every step with the fingerprint of all that leads to its result.
+
+    `start` identifies the stack. `edited` = (step, sha256) puts your own file in place of that step's
+    result: the steps up to it then don't matter, and aren't in the plan."""
+    key, out = digest(VERSION, "stack", start), []
+    names = [n for n, _, _ in STEPS[mode]]
+    for step, fname, run in STEPS[mode]:
+        if edited and names.index(step) < names.index(edited[0]):
+            continue
+        if edited and step == edited[0]:
+            key, run = digest(VERSION, "edited", edited[1]), None
+        else:
+            used = dict(settings[step])
+            if used.get("sensor") == "auto":
+                used["sensor"] = sensor
+            key = digest(VERSION, mode, step, used, siril_version, key)
+        out.append({"step": step, "file": "%s_%s" % (fname, key), "run": run, "key": key})
+    return out
+
+
+class Work:
+    """The stored steps of one stack, and the step being made."""
+
+    def __init__(self, folder, siril, sensor):
+        self.dir, self.siril_cmd, self.sensor = folder, siril, sensor
+        self.log = os.path.join(folder, "astro-process.log")
+        self.patches, self.name = None, None
+
+    # what steps use
+    def path(self, ext):
+        return os.path.join(self.dir, "part_" + self.name + ext)
+
+    def note(self, text):
+        print(text, flush=True)
+        self.notes.append(text)
+
+    def siril(self, prev, lines, tiff=False):
+        target = os.path.join(self.dir, "part_" + self.name)
+        self.commands = list(lines)
+        return siril_step(self.siril_cmd, self.dir, "part_" + self.name,
+                          ["load " + q(prev)] + lines + ["save " + q(target)] + (["savetif " + q(target)] if tiff else []), self.log)
+
+    def dark_patches(self, data):
+        """Found once per chain, before the background is removed, then used by every later step."""
+        if self.patches is None:
+            self.patches = [[int(x), int(y)] for x, y in dark_patches(data)]
+        return self.patches
+
+    # storing
+    def record(self, p):
+        """What is stored about a step, or None."""
+        try:
+            with open(os.path.join(self.dir, p["file"] + ".json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def stored(self, steps, force=None):
+        """How many steps can be skipped: up to the last one whose image is still there."""
+        n = 0
+        for i, p in enumerate(steps):
+            if p["step"] == force:
+                break
+            r = self.record(p)
+            if not r:
+                break
+            if all(os.path.isfile(os.path.join(self.dir, f)) for f in r["files"]):
+                n = i + 1
+        return n
+
+    def make(self, p, prev, settings):
+        self.name, self.notes, self.values, self.commands = p["file"], [], {}, []
+        out = p["run"](self, prev, settings[p["step"]])
+        if out == prev:
+            files = [os.path.basename(prev)]
+        else:
+            files = [p["file"] + ext for ext in (".fit", ".tif") if os.path.isfile(self.path(ext))]
+            for f in files:
+                os.replace(os.path.join(self.dir, "part_" + f), os.path.join(self.dir, f))
+        return self.store(p, files)
+
+    def store(self, p, files):
+        r = {"files": files, "notes": self.notes, "values": self.values, "commands": self.commands, "patches": self.patches}
+        tmp = os.path.join(self.dir, "part_" + p["file"] + ".json")
+        with open(tmp, "w") as f:
+            json.dump(r, f, default=float)          # measured values can be numpy numbers
+        os.replace(tmp, os.path.join(self.dir, p["file"] + ".json"))
+        return self.record(p)
+
+    def store_edited(self, p, path, name):
+        """Your own file, as the result of a step."""
+        self.name, self.values, self.commands, self.patches = p["file"], {}, [], None
+        self.notes = ["%s your own file: %s" % (p["file"][:2], name)]
+        shutil.copyfile(path, self.path(".fit"))
+        os.replace(self.path(".fit"), os.path.join(self.dir, p["file"] + ".fit"))
+        print(self.notes[0])
+        return self.store(p, [p["file"] + ".fit"])
+
+    def clear_parts(self):
+        for f in glob.glob(os.path.join(glob.escape(self.dir), "part_*")):
+            os.remove(f)
+
+    @contextlib.contextmanager
+    def locked(self):
+        # one at a time for a target, as attempts are numbered across its stacks
+        with open(os.path.join(os.path.dirname(self.dir), ".lock"), "w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                die("another astro-process is working on this target")
+            self.clear_parts()
+            try:
+                yield
+            finally:
+                self.clear_parts()
+
+
+# ---------------------------------------------------------------- attempts
+
+def read_attempts(proc):
+    """Every attempt of a target, by number: {number: {..., "run", "dir"}}."""
+    out = {}
+    for path in glob.glob(os.path.join(glob.escape(proc), "*", "attempt-[0-9]*", "attempt.json")):
+        try:
+            with open(path) as f:
+                t = json.load(f)
+        except (OSError, ValueError):
+            print("warning: can't read " + path, file=sys.stderr)
+            continue
+        t["dir"] = os.path.dirname(path)
+        t["run"] = os.path.basename(os.path.dirname(t["dir"]))
+        out[int(t["number"])] = t
+    return out
+
+
+def next_number(proc):
+    """One more than the highest attempt folder of the target, whatever is in it."""
+    return 1 + max([int(os.path.basename(d)[8:]) for d in glob.glob(os.path.join(glob.escape(proc), "*", "attempt-*"))
+                    if os.path.basename(d)[8:].isdigit()] or [0])
+
+
+def list_attempts(tname, attempts):
+    if not attempts:
+        print("%s has no attempts yet" % tname)
+    run = None
+    for n, t in sorted(attempts.items(), key=lambda x: (x[1]["run"], x[0])):
+        if t["run"] != run:
+            print("%s%s  (%s)" % ("\n" if run else "", t["run"], t["mode"]))
+            run = t["run"]
+        about = "; ".join(t["changes"]) or "defaults"
+        print("  %3d  %s  %s%s%s" % (n, t["made"][:16].replace("T", " "), "from %d: " % t["from"] if t.get("from") else "",
+                                     about, "  [%s]" % t["note"] if t.get("note") else ""))
+
+
+def readme(t):
+    L = ["astro-process attempt %d: %s %s (%s)" % (t["number"], t["target"], t["run"], t["made"][:19].replace("T", " ")),
+         "input: " + t["stack"]["file"], "mode: " + t["mode"]]
+    if t["note"]:
+        L.append("note: " + t["note"])
+    if t["from"]:
+        L.append("started from attempt %d" % t["from"])
+    L += ["changed%s: %s" % (" from it" if t["from"] else " from the defaults", "; ".join(t["changes"]) or "nothing")]
+    L.append("made with: " + ", ".join("%s %s" % kv for kv in t["versions"].items() if kv[1]))
+    L.append("")
+    for p in t["steps"]:
+        L += p["notes"]
+    L += ["", "TIFF (16-bit) for Photoshop: " + t["tiff"]] + t["stars"]
+    L += ["", "To start from this one: astro-process %s --attempt %d --set STEP.NAME=VALUE" % (t["target"].split("_")[0], t["number"])]
+    return "\n".join(L) + "\n"
+
+
+def write_attempt(folder, t):
+    for name, text in (("README.txt", readme(t)), ("attempt.json", json.dumps(t, indent=1) + "\n")):
+        tmp = os.path.join(folder, "." + name + ".new")
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, os.path.join(folder, name))
+
+
+def version_of(cmd):
+    """First line a program prints for --version, or ""."""
+    try:
+        p = subprocess.run(cmd + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60)
+        m = re.search(r"\d+\.\d+\S*", p.stdout) if p.returncode == 0 else None
+        return m.group(0) if m else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def checkout_version():
+    try:
+        p = subprocess.run(["git", "-C", HERE, "describe", "--always", "--dirty"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True)
+        return p.stdout.strip()
+    except OSError:
+        return ""
+
+
+def read_text(path):
+    try:
+        with open(path, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------- main
 
-def main():
+def parse_args():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target")
     ap.add_argument("run", nargs="?")
     ap.add_argument("--crop")
     ap.add_argument("--sensor")
     ap.add_argument("--filter")
-    ap.add_argument("--whiteref", default="Average Spiral Galaxy")
-    ap.add_argument("--bg-degree", type=int)
-    ap.add_argument("--sky", type=float)
-    ap.add_argument("--saturation", type=float)
+    ap.add_argument("--whiteref")
+    ap.add_argument("--bg-degree")
+    ap.add_argument("--sky")
+    ap.add_argument("--saturation")
     ap.add_argument("--dual-band", dest="dual", action="store_true", default=None)
     ap.add_argument("--no-dual-band", dest="dual", action="store_false")
-    ap.add_argument("--ha", type=passband, default=(656.3, 20.0))
-    ap.add_argument("--oiii", type=passband, default=(500.7, 30.0))
-    ap.add_argument("--desat-cyan", type=float, default=0.0)
+    ap.add_argument("--ha")
+    ap.add_argument("--oiii")
+    ap.add_argument("--desat-cyan")
+    ap.add_argument("--no-sxt", action="store_true")
+    ap.add_argument("--attempt", type=int)
+    ap.add_argument("--set", dest="sets", action="append", default=[], metavar="STEP.NAME=VALUE")
+    ap.add_argument("--from", dest="start")
+    ap.add_argument("--edited", metavar="STEP=FILE")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--settings", action="store_true")
     ap.add_argument("--archive", default=os.environ.get("ASTRO_ARCHIVE") or "/Volumes/Astro")
-    ap.add_argument("--no-sxt", dest="sxt", action="store_false")
+    ap.add_argument("--work", default=os.environ.get("ASTRO_WORK") or "/data/astro-work")
     ap.add_argument("--dry-run", "-n", action="store_true")
-    a = ap.parse_args()
+    return ap.parse_args()
 
+
+def shortcuts(a, mode):
+    """The options that stand for a setting, as STEP.NAME=VALUE."""
+    names = [("crop", "crop.area"), ("bg_degree", "background.degree"), ("sensor", "color.sensor"),
+             ("filter", "color.filter"), ("whiteref", "color.whiteref"), ("saturation", "saturation.amount"),
+             ("sky", "stretch.sky" if mode == "dual-band" else "sky.level")]
+    if mode == "dual-band":
+        names += [("ha", "color.ha"), ("oiii", "color.oiii"), ("desat_cyan", "saturation.desat_cyan")]
+    return ["%s=%s" % (name, getattr(a, opt)) for opt, name in names if getattr(a, opt) is not None] + \
+        (["stars.split=no"] if a.no_sxt else [])
+
+
+def find_edited(a, mode, base, same_stack):
+    """(step, path, name) of the file that stands in for a step, or None."""
+    if a.edited and a.edited != "none":
+        step, eq, path = a.edited.partition("=")
+        names = [n for n, _, _ in STEPS[mode]][:-1]
+        if not eq or step not in names:
+            die("--edited: expected STEP=FILE, where STEP is one of " + " ".join(names))
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isfile(path):
+            die("--edited: no such file: " + path)
+        try:
+            with open(path, "rb") as f:
+                hdr, _ = read_header(f)
+            ok = hdr.get("SIMPLE") == "T" and int(hdr["NAXIS"]) == 3 and int(hdr["NAXIS3"]) == 3
+        except (KeyError, ValueError, SystemExit):
+            ok = False
+        if not ok:
+            die("--edited: %s isn't a colour FITS image; save it from Siril as 32-bit FITS" % path)
+        return step, path, os.path.basename(path)
+    if base and base.get("edited") and a.edited != "none":
+        e = base["edited"]
+        if not same_stack:
+            die("attempt %d uses your own file for the %s step, which belongs to its stack; add --edited none"
+                % (base["number"], e["step"]))
+        path = os.path.join(base["dir"], e["file"])
+        if not os.path.isfile(path):
+            die("attempt %d's own file is gone: %s\nAdd --edited none to go back to the automatic step" % (base["number"], path))
+        return e["step"], path, e["name"]
+    return None
+
+
+def main():
+    a = parse_args()
     tdir = os.path.join(a.archive, "Targets", find_dir(os.path.join(a.archive, "Targets"), a.target, "target"))
-    proc = os.path.join(tdir, "processing")
+    tname, proc = os.path.basename(tdir), os.path.join(tdir, "processing")
+    attempts = read_attempts(proc)
+    if a.list:
+        return list_attempts(tname, attempts)
+
+    # which stack, and where the settings start from
+    base = None
+    if a.attempt is not None:
+        base = attempts.get(a.attempt)
+        if not base:
+            die("%s has no attempt %d%s" % (tname, a.attempt, ": it has " + ", ".join(map(str, sorted(attempts))) if attempts else " (none yet)"))
     if a.run:
         run = find_dir(proc, a.run, "run")
+    elif base:
+        run = base["run"]
     else:
-        runs = sorted(d for d in os.listdir(proc) if glob.glob(os.path.join(proc, d, "*_linear.fit")))
+        runs = sorted(d for d in (os.listdir(proc) if os.path.isdir(proc) else []) if glob.glob(os.path.join(glob.escape(proc), d, "*_linear.fit")))
         if not runs:
             die("no processing/<run>/*_linear.fit under " + proc + " (run astro-stack first)")
         run = runs[-1]
     rdir = os.path.join(proc, run)
-    lin = sorted(glob.glob(os.path.join(rdir, "*_linear.fit")))
+    lin = sorted(glob.glob(os.path.join(glob.escape(rdir), "*_linear.fit")))
     if not lin:
         die("no *_linear.fit in " + rdir)
     lin = lin[0]
-    auto = os.path.join(rdir, "auto")
-    log = os.path.join(auto, "astro-process.log")
-    tname = os.path.basename(tdir)
     with open(lin, "rb") as f:
         hdr, _ = read_header(f)
-    dual = is_dual_band(hdr, run) if a.dual is None else a.dual
+    dual = a.dual if a.dual is not None else base["mode"] == "dual-band" if base else is_dual_band(hdr, run)
+    mode = "dual-band" if dual else "broadband"
+    if base and base["mode"] != mode:
+        die("attempt %d is %s; leave out --attempt to start in %s mode" % (base["number"], base["mode"], mode))
     found = sensor_for(hdr)
-    sensor = a.sensor or found or "ZWO Seestar S50 Pro"
-    for name, broad, narrow in (("bg_degree", 2, 1), ("sky", 0.10, 0.08), ("saturation", 0.5, 0.3)):
-        if getattr(a, name) is None:
-            setattr(a, name, narrow if dual else broad)
-    print("Target: %s   run: %s\nInput:  %s\nOutput: %s/" % (tname, run, lin, auto))
-    print("Mode:   %s   sensor: %s%s" % ("dual-band" if dual else "broadband", sensor,
-          "" if a.sensor or found else " (scope not in the header: assumed; set --sensor if wrong)"))
-    if a.dry_run:
-        print("(dry run: nothing done)")
+    sensor = found or "ZWO Seestar S50 Pro"
+
+    # settings
+    settings = defaults(mode)
+    for step, names in (base["settings"] if base else {}).items():
+        for k, v in names.items():
+            if k in settings.get(step, {}):
+                settings[step][k] = v
+    before = json.loads(json.dumps(settings))
+    changed = [change(settings, mode, c) for c in shortcuts(a, mode) + a.sets]
+    if a.settings:
+        print("Settings for %s %s (%s%s)" % (tname, run, mode, ", attempt %d" % base["number"] if base else ""))
+        for step, names in TABLES[mode].items():
+            for k, v in names.items():
+                now = settings[step][k]
+                print("  %-22s %-22s %s%s" % ("%s.%s" % (step, k), show(now), v.help,
+                                              "" if now == v.default else " (default %s)" % show(v.default)))
         return
-    siril = find_siril()
-    os.makedirs(auto, exist_ok=True)
-    notes = ["astro-process %s %s (%s)" % (tname, run, datetime.datetime.now().strftime("%F %T")),
-             "input: " + lin, "mode: " + ("dual-band" if dual else "broadband"), ""]
+    names = [n for n, _, _ in STEPS[mode]]
+    if a.start and a.start not in names:
+        die("--from: expected one of " + " ".join(names))
+    edited = find_edited(a, mode, base, base is not None and base["run"] == run)
+    if edited:
+        gone = names[:names.index(edited[0]) + 1]
+        dead = [c for c in changed if c.split(".")[0] in gone] + (["--from " + a.start] if a.start in gone else [])
+        if dead:
+            die("%s has no effect: your own file stands in for the %s step and everything before it.\n"
+                "Add --edited none to go back to the automatic steps" % (", ".join(dead), edited[0]))
 
-    def note(s):
-        print(s)
-        notes.append(s)
+    # the plan
+    try:
+        siril = find_siril()
+    except SystemExit:
+        if not a.dry_run:
+            raise
+        siril = None
+    st = os.stat(lin)
+    siril_version = version_of(siril) if siril else ""
+    steps = plan(mode, settings, sensor, [os.path.basename(lin), st.st_size, st.st_mtime_ns], siril_version,
+                 (edited[0], file_digest(edited[1])) if edited else None)
+    key = digest(steps[-1]["key"], settings["stars"])
+    folder = os.path.join(a.work, "process", tname, run)
+    work = Work(folder, siril, sensor)
+    done = work.stored(steps, a.start)
+    changes = differences(settings, before)
+    if edited and a.edited:
+        changes.append("%s: own file %s" % (edited[0], edited[2]))
+    elif a.edited == "none" and base and base.get("edited"):
+        changes.append("%s: automatic again" % base["edited"]["step"])
+    if base and base["run"] != run:
+        changes.insert(0, "stack %s -> %s" % (base["run"], run))
 
-    # 01 crop
-    data = read_fits(lin)
-    if a.crop == "deep":
-        x, y, w, h = deep_crop(data)
-        a.crop = None
-    elif a.crop:
-        x, y, w, h = (int(v) for v in a.crop.split(","))
-    else:
-        x, y, w, h = auto_crop(data)
-    note("01 crop: x=%d y=%d w=%d h=%d (from %dx%d)" % (x, y, w, h, data.shape[2], data.shape[1]))
-    # Siril's crop y can count from the top or the bottom of the array depending on the
-    # file's row order. A --crop rectangle is in Siril's own coordinates; for a measured
-    # one, take the direction that returns the pixels that were measured.
-    want = None if a.crop else data[:, y:y + h, x:x + w][:, ::8, ::8]
-    for yy in ([y] if a.crop else [data.shape[1] - y - h, y]):
-        out, _ = siril_step(siril, auto, "01_crop", ["load " + q(lin), "crop %d %d %d %d" % (x, yy, w, h),
-                                                      "save " + q(os.path.join(auto, "01_crop"))], log)
-        got = read_fits(out)[:, ::8, ::8]
-        if want is None or (got.shape == want.shape and np.allclose(got, want, atol=1e-6)):
-            break
-    else:
-        die("Siril's crop didn't return the measured area; pass --crop X,Y,W,H")
-    empty = float((got == 0).all(axis=0).mean())
-    if empty > 0.001:
-        note("    note: %.1f%% of the crop is still empty canvas; pass --crop X,Y,W,H" % (100 * empty))
-    del data
-    prev = out
-    if dual:
-        prev = dual_band_steps(siril, auto, prev, a, sensor, note, log)
-    else:
-        prev = broadband_steps(siril, auto, prev, a, sensor, note, log)
+    print("Target: %s   run: %s\nInput:  %s" % (tname, run, lin))
+    print("Mode:   %s   sensor: %s%s" % (mode, sensor if settings["color"]["sensor"] == "auto" else settings["color"]["sensor"],
+          "" if found or settings["color"]["sensor"] != "auto" else " (scope not in the header: assumed; set --sensor if wrong)"))
+    if base or changes:
+        print("Start:  %s%s" % ("attempt %d" % base["number"] if base else "defaults", "; " + "; ".join(changes) if changes else ""))
+    print("Steps:  %s%s" % ("reuse %s; " % " ".join(p["step"] for p in steps[:done]) if done else "",
+                            "run " + " ".join(p["step"] for p in steps[done:]) if done < len(steps) else "nothing to run"))
+    same = next((t for n, t in sorted(attempts.items()) if t["key"] == key and os.path.isfile(os.path.join(t["dir"], t["tiff"]))), None)
+    if same and not a.start:
+        print("That is attempt %d: %s\nChange a setting with --set, or use --from STEP to run it again." % (
+            same["number"], os.path.join(same["dir"], same["tiff"])))
+        return
+    if a.dry_run:
+        print("Stored: %s\n(dry run: nothing done)" % folder)
+        return
 
-    # 08 saturation + TIFF
-    tif = os.path.join(auto, "%s_%s_auto" % (tname.split("_")[0], run))
-    lines = ["load " + q(prev)]
-    if dual and a.desat_cyan > 0:  # hue ranges: 3 = cyan, 2 = yellow to cyan, 0 = pink to orange
-        lines += ["satu %.3f 0 3" % -a.desat_cyan, "satu %.3f 0 2" % (-a.desat_cyan / 2)]
-    if a.saturation > 0:
-        lines.append("satu %.3f 1.0%s" % (a.saturation, " 0" if dual else ""))
-    lines += ["save " + q(os.path.join(auto, "08_final")), "savetif " + q(tif)]
-    siril_step(siril, auto, "08_final", lines, log)
-    sky, _, chans, _ = sky_stats(read_fits(os.path.join(auto, "08_final.fit")))
-    note("08 saturation %.2f; final sky %.4f (R/G/B %s)" % (a.saturation, sky, " ".join("%.4f" % c for c in chans)))
-    note("")
-    note("TIFF (16-bit) for Photoshop: %s.tif" % tif)
-    rc = sxt.find_rc_astro() if a.sxt else None
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as e:
+        die("can't use the scratch folder %s (%s); set ASTRO_WORK or --work" % (folder, e.strerror))
+    need, free = (len(steps) - done + 1) * st.st_size, shutil.disk_usage(folder).free
+    if need > free:
+        die("the steps to run need about %.1f GB in %s, which has %.1f GB free" % (need / 1e9, folder, free / 1e9))
+
+    # run what isn't stored
+    with work.locked():
+        prev, records = lin, []
+        for i, p in enumerate(steps):
+            if i < done:
+                r = work.record(p)
+                work.patches = r["patches"]
+                print("\n".join(r["notes"]) + "   [stored]")
+            elif p["run"] is None:
+                r = work.store_edited(p, edited[1], edited[2])
+            else:
+                r = work.make(p, prev, settings)
+            prev = os.path.join(folder, r["files"][0])
+            records.append({"step": p["step"], "settings": settings[p["step"]] if p["run"] else None, "values": r["values"],
+                            "commands": r["commands"], "notes": r["notes"], "key": p["key"], "reused": i < done})
+        rc = sxt.find_rc_astro() if settings["stars"]["split"] == "yes" else None
+        t = {"number": 0, "target": tname, "run": run, "made": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+             "note": a.note, "from": base["number"] if base else None, "changes": changes, "mode": mode, "key": key,
+             "stack": {"file": os.path.basename(lin), "bytes": st.st_size, "modified": st.st_mtime_ns,
+                       "about": read_text(os.path.join(rdir, "README.txt"))},
+             "settings": settings, "edited": None, "steps": records,
+             "versions": {"astro-tools": checkout_version(), "siril": siril_version, "rc-astro": version_of([rc]) if rc else ""},
+             "tiff": "", "stars": []}
+        # put it together out of sight, so that a numbered folder is always complete
+        tmp = os.path.join(rdir, ".attempt-new")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.mkdir(tmp)
+        try:
+            n = t["number"] = next_number(proc)
+            t["tiff"] = "%s_%s_attempt-%03d.tif" % (tname.split("_")[0], run, n)
+            shutil.copyfile(os.path.splitext(prev)[0] + ".tif", os.path.join(tmp, t["tiff"]))
+            if edited:
+                t["edited"] = {"step": edited[0], "file": "%s_edited.fit" % edited[0], "name": edited[2]}
+                shutil.copyfile(edited[1], os.path.join(tmp, t["edited"]["file"]))
+            write_attempt(tmp, t)
+            out = os.path.join(rdir, "attempt-%03d" % n)
+            os.rename(tmp, out)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("\nAttempt %d: %s" % (n, os.path.join(out, t["tiff"])), flush=True)
+
+    # stars
     if rc:
         print("StarXTerminator...", flush=True)
         try:
-            starless, stars = sxt.split(tif + ".tif", rc, overwrite=True, log=log)
-            note("StarXTerminator (unscreened stars): %s" % starless)
-            note("                                    %s" % stars)
+            starless, stars = sxt.split(os.path.join(out, t["tiff"]), rc, overwrite=True, log=work.log)
+            t["stars"] = ["StarXTerminator (unscreened stars): %s" % os.path.basename(starless),
+                          "                                    %s" % os.path.basename(stars)]
         except RuntimeError as e:
-            note("StarXTerminator FAILED (the TIFF is fine; retry with astro-sxt): %s" % e)
-    elif a.sxt:
-        note("(rc-astro not found: StarXTerminator skipped; split the TIFF in Photoshop or with astro-sxt)")
-    with open(os.path.join(auto, "README.txt"), "w") as f:
-        f.write("\n".join(notes) + "\n")
-    print("Steps and settings: %s/README.txt   Log: %s" % (auto, log))
+            t["stars"] = ["StarXTerminator FAILED (the TIFF is fine; retry with astro-sxt): %s" % e]
+    elif settings["stars"]["split"] == "yes":
+        t["stars"] = ["(rc-astro not found: StarXTerminator skipped; split the TIFF in Photoshop or with astro-sxt)"]
+    for line in t["stars"]:
+        print(line)
+    write_attempt(out, t)
+    size = sum(e.stat().st_size for e in os.scandir(folder) if e.is_file())
+    print("Steps and settings: %s/README.txt\nStored steps: %s (%.1f GB, safe to delete)   Log: %s" % (out, folder, size / 1e9, work.log))
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ astro-nightly            # ingest -> backup -> stack --changed
 | `astro-nightly` | Runs `astro-ingest`, `astro-backup` and `astro-stack --changed` in order, stopping at the first failure |
 | `astro-frame-stats` | Measures every frame of one night (sharpness, roundness, background, star count, by mosaic panel), shows what each filter cut would drop, and optionally stacks the night with several filters to compare |
 | `astro-sxt` | Splits a stretched TIFF into starless and stars images with RC Astro's StarXTerminator (`rc-astro`), ready to layer in Photoshop |
-| `astro-process` | Takes a stacked linear image through crop, background extraction, plate-solve, colour calibration and a two-pass stretch in Siril, choosing every stretch setting from the measured sky level, and writes a 16-bit TIFF for Photoshop |
+| `astro-process` | Takes a stacked linear image through crop, background extraction, plate-solve, colour calibration and a two-pass stretch in Siril, choosing every stretch setting from the measured sky level, and writes a 16-bit TIFF for Photoshop. Every run is kept as a numbered attempt, and a new one can start from any step of an earlier one |
 | `astro-moon` | Stacks a video of the Moon: keeps the sharpest frames, takes out the shimmer of the air, sharpens, and writes a 16-bit TIFF and a JPG |
 | `astro-merge-targets` | Merges one target's raw data into another (two objects in one field of view, such as IC 5070 inside the NGC 7000 mosaic), rewriting the manifest, stacking queue and notes, and routing future sessions to the merged target |
 | `astro-dashboard` | A local web dashboard of the archive: hours per target and per site, nights, processed images with side-by-side comparison, and backup status, read live from the folders |
@@ -438,16 +438,22 @@ at the end; delete it when you're done.
 
 ```
 astro-process TARGET [RUN] [--crop X,Y,W,H | --crop deep] [--sensor S] [--filter F]
-              [--whiteref W] [--bg-degree N] [--sky 0.10] [--saturation 0.5]
+              [--whiteref W] [--bg-degree N] [--sky TARGET] [--saturation A]
               [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
-              [--desat-cyan A] [--no-sxt] [--dry-run]
+              [--desat-cyan A] [--no-sxt] [--set STEP.NAME=VALUE]... [--note TEXT]
+              [--work DIR] [--dry-run]
+astro-process TARGET [RUN] --attempt N [--set STEP.NAME=VALUE]... [--from STEP]
+              [--edited STEP=FILE]
+astro-process TARGET --list
+astro-process TARGET [RUN] --settings
 ```
 
 Automates the Siril half of processing (Step 5 in [PIPELINE.md](PIPELINE.md)) so
 every image starts from the same, reasonable point. It works on the newest
-`processing/<run>/*_linear.fit` (or the `RUN` given) and saves every step to
-`processing/<run>/auto/`: `01_crop`, `02_bg`, `03_spcc`, `04_offset`,
-`05_stretch1`, `06_stretch2`, `07_stretched`, `08_final` and a 16-bit TIFF,
+`processing/<run>/*_linear.fit` (or the `RUN` given) and writes a
+16-bit TIFF to a new folder, `processing/<run>/attempt-NNN/`. The image after
+each step (`01_crop`, `02_bg`, `03_spcc`, `04_offset`, `05_stretch1`,
+`06_stretch2`, `07_stretched`, `08_final`) is kept in the scratch folder. It
 then splits that TIFF into starless and stars images with
 [`astro-sxt`](#astro-sxt) when `rc-astro` is installed.
 
@@ -462,11 +468,10 @@ All stretch settings come from the sky level, measured after each step:
   more than 0.1% of pixels;
 - **saturation** `--saturation` (default 0.5).
 
-The values used are written to `auto/README.txt`. The crop defaults to trimming
+The values used are written to the attempt's `README.txt`. The crop defaults to trimming
 the empty mosaic edges; background samples are placed automatically, which can
-be fooled by a very large galaxy. Treat the result as a starting point: open
-`07_stretched` or `08_final` in Siril to fine-tune, or crop by hand and pass
-`--crop`.
+be fooled by a very large galaxy. Treat the result as a starting point: change a
+setting and run it again (below), or take over a step by hand.
 
 The SPCC sensor comes from the scope named in the stack's header: S30 Pro (Siril
 calls it `Sony IMX585`), S30, S50 Pro or S50. `--sensor` overrides it.
@@ -491,6 +496,35 @@ fields, so there is little real sky to measure:
 `--crop deep` (either mode) keeps the largest rectangle with nearly the lowest noise.
 Use it when single-panel and mosaic nights share a stack, to drop the shallow outer
 panels and the seam around the deep area.
+
+**Attempts.** Every run is kept as `processing/<run>/attempt-NNN/`, numbered across all
+of a target's stacks: the TIFF, its starless and stars versions, a `README.txt`, and
+`attempt.json` with every setting, measured value, Siril command and software version.
+Nothing is replaced. To try something else, start from an attempt and say what changes:
+
+```bash
+astro-process M31 --settings                                  # what can be changed
+astro-process M31 --attempt 3 --set stretch.D=2.5 --note "softer"
+astro-process M31 --attempt 3 --set background.degree=1 --dry-run
+astro-process M31 2026-12-10 --attempt 3                      # the same settings on another stack
+astro-process M31 --list
+```
+
+- **Only what a change affects runs again.** Each step's image is stored in the scratch
+  folder (`$ASTRO_WORK/process/<target>/<run>/`) under a fingerprint of the stack, the
+  Siril version and every setting that led to it. You can open those in Siril. Deleting
+  them is safe; they are made again when needed. Siril updates start from the beginning.
+- **Automatic and set values.** A setting left on `auto` is measured again when an earlier
+  step changes. One you set stays, until you set it to `auto` or `default`.
+- **Doing a step by hand.** Open the image of the step before in Siril, do your version,
+  save it as 32-bit FITS, and carry on from it with
+  `--edited background=~/M31_bg.fit`. A copy is kept with the attempt, and attempts that
+  start from it use it too, until `--edited none`.
+- **`--from STEP`** runs a step and everything after it again even if nothing changed.
+- Settings that would repeat an earlier attempt point you to it instead.
+
+Photoshop work isn't part of an attempt: a new attempt is a new base image. Folders named
+`auto/` from before attempts existed are left as they are.
 
 ### astro-sxt
 

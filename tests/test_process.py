@@ -2,7 +2,7 @@
 
     python3 -m unittest discover tests
 """
-import os, shutil, subprocess, sys, tempfile, unittest
+import glob, json, os, shutil, subprocess, sys, tempfile, unittest
 import numpy as np
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +17,9 @@ FAKE = r'''#!%s
 import shlex, sys
 sys.path.insert(0, %r)
 import numpy as np, process as P
+if "--version" in sys.argv:
+    print("siril 1.4.4")
+    sys.exit()
 script = open(sys.argv[sys.argv.index("-s") + 1]).read()
 open(%r, "a").write(script)
 img = src = None
@@ -89,17 +92,32 @@ class ProcessTest(unittest.TestCase):
         self.dir = os.path.join(self.tmp, "Targets", "IC434", "processing", run)
         os.makedirs(self.dir)
         write_fits(os.path.join(self.dir, "x_linear.fit"), data, **keys)
-        env = dict(os.environ, ASTRO_ARCHIVE=self.tmp,
+        return self.again(run, "--no-sxt", *args)
+
+    def again(self, *args):
+        """astro-process IC434 ARGS, on the stacks already there."""
+        env = dict(os.environ, ASTRO_ARCHIVE=self.tmp, ASTRO_WORK=os.path.join(self.tmp, "work"),
                    PATH=os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"])
-        return subprocess.run([sys.executable, PROCESS, "IC434", run, "--no-sxt"] + list(args), env=env,
+        env.pop("RC_ASTRO", None)
+        return subprocess.run([sys.executable, PROCESS, "IC434"] + list(args), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def stored(self, name):
+        """The newest stored image of a step."""
+        run = os.path.basename(self.dir)
+        return max(glob.glob(os.path.join(self.tmp, "work", "process", "IC434", run, name + "_*.fit")), key=os.path.getmtime)
+
+    def attempt(self, n, run=None):
+        with open(os.path.join(self.tmp, "Targets", "IC434", "processing", run or os.path.basename(self.dir),
+                               "attempt-%03d" % n, "attempt.json")) as f:
+            return json.load(f)
 
     def script(self):
         with open(self.calls) as f:
             return f.read()
 
     def result(self, name):
-        return P.read_fits(os.path.join(self.dir, "auto", name + ".fit"))
+        return P.read_fits(self.stored(name))
 
     def test_dual_band_from_header(self):
         r = self.run_process("2026-12-23_siril-all_S30-TX", field(), CREATOR="ZWO Seestar S30 Pro", FILTER="LP")
@@ -203,6 +221,141 @@ class ProcessTest(unittest.TestCase):
         x, y, w, h = P.auto_crop(img)
         self.assertLess(y, 100)
         self.assertGreater(h, 2400)
+
+    # ---------------- attempts
+
+    def reset_calls(self):
+        open(self.calls, "w").close()
+
+    def test_a_change_reruns_only_that_step_and_the_ones_after(self):
+        r = self.run_process("a_LP", field())
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.reset_calls()
+        r = self.again("--attempt", "1", "--set", "stretch.sky=0.12", "--note", "lighter")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("reuse crop background color offset; run stretch saturation", r.stdout)
+        self.assertNotIn("spcc", self.script())
+        self.assertIn("ght", self.script())
+        one, two = self.attempt(1), self.attempt(2)
+        self.assertEqual((two["from"], two["changes"], two["note"]), (1, ["stretch.sky 0.08 -> 0.12"], "lighter"))
+        self.assertEqual(two["versions"]["siril"], "1.4.4")
+        self.assertEqual([p["reused"] for p in two["steps"]], [True] * 4 + [False] * 2)
+        self.assertEqual(two["steps"][3]["values"], one["steps"][3]["values"])
+        for n, t in ((1, one), (2, two)):                                # both are kept
+            self.assertTrue(os.path.isfile(os.path.join(self.dir, "attempt-%03d" % n, t["tiff"])))
+        self.assertIn("from 1: stretch.sky 0.08 -> 0.12  [lighter]", self.again("--list").stdout)
+
+    def test_a_resumed_run_gives_the_same_pixels_as_a_full_one(self):
+        self.run_process("a_LP", field())
+        self.again("--attempt", "1", "--set", "stretch.sky=0.12")
+        resumed = self.result("08_final")
+        shutil.rmtree(os.path.join(self.tmp, "work"))                    # scratch is safe to delete
+        r = self.again("--attempt", "2", "--from", "crop")
+        self.assertIn("run crop background color offset stretch saturation", r.stdout)
+        np.testing.assert_array_equal(self.result("08_final"), resumed)
+
+    def test_the_same_settings_are_not_run_twice(self):
+        self.run_process("a_LP", field())
+        self.reset_calls()
+        r = self.again("--no-sxt")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("That is attempt 1", r.stdout)
+        self.assertEqual(self.script(), "")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "attempt-002")))
+        r = self.again("--attempt", "1", "--from", "stretch")            # unless asked to
+        self.assertIn("run stretch saturation", r.stdout)
+        self.assertEqual(self.attempt(2)["changes"], [])
+
+    def test_a_changed_stack_is_not_mistaken_for_the_old_one(self):
+        self.run_process("a_LP", field())
+        write_fits(os.path.join(self.dir, "x_linear.fit"), field(seed=4))
+        self.assertIn("run crop background color", self.again("--no-sxt").stdout)
+
+    def test_your_own_file_in_place_of_a_step(self):
+        self.run_process("a_LP", field())
+        mine = os.path.join(self.tmp, "mine.fit")
+        write_fits(mine, P.read_fits(self.stored("02_bg")) + 1e-4)
+        r = self.again("--attempt", "1", "--edited", "background=" + mine)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("run background color offset stretch saturation", r.stdout)
+        os.remove(mine)                                                  # a copy was kept with the attempt
+        shutil.rmtree(os.path.join(self.tmp, "work"))
+        r = self.again("--attempt", "2", "--set", "saturation.amount=0")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.attempt(3)["edited"], {"step": "background", "file": "background_edited.fit", "name": "mine.fit"})
+        r = self.again("--attempt", "3", "--set", "background.degree=2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("background.degree has no effect", r.stdout)
+        r = self.again("--attempt", "3", "--edited", "none", "--set", "background.degree=0")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIsNone(self.attempt(4)["edited"])
+        bad = os.path.join(self.tmp, "bad.fit")
+        open(bad, "w").write("no")
+        self.assertIn("isn't a colour FITS", self.again("--edited", "crop=" + bad).stdout)
+
+    def test_settings_carry_over_to_another_stack(self):
+        self.run_process("a_LP", field())
+        self.again("--attempt", "1", "--set", "stretch.sky=0.12")
+        first = self.attempt(2)
+        self.run_process("b_LP", field(seed=3), "--dry-run")
+        r = self.again("b_LP", "--attempt", "2")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        new = self.attempt(3, "b_LP")                                    # numbers run across stacks
+        self.assertEqual(new["settings"], first["settings"])
+        self.assertEqual(new["changes"], ["stack a_LP -> b_LP"])
+        self.assertNotEqual(new["steps"][3]["values"], first["steps"][3]["values"])      # automatic ones are measured again
+        self.assertIn("run: a_LP", self.again("--attempt", "1", "--dry-run").stdout)      # an attempt knows its stack
+
+    def test_a_set_value_stays_and_auto_measures_again(self):
+        self.run_process("a_LP", field(), "--set", "stretch.D=5", "--set", "offset.blackpoint=0.018,0.018,0.018")
+        t = self.attempt(1)
+        self.assertEqual(t["steps"][4]["values"]["D"], 5)
+        self.assertEqual(t["steps"][3]["values"]["blackpoint"], [0.018] * 3)
+        self.again("--attempt", "1", "--set", "stretch.D=auto")
+        self.assertNotEqual(self.attempt(2)["steps"][4]["values"]["D"], 5)
+
+    def test_mistakes_are_explained(self):
+        self.run_process("a_LP", field(), "--dry-run")
+        for args, want in ((["--set", "stretch.Q=1"], "no such setting"), (["--set", "stretch.sky=7"], "expected a number from 0 to 1"),
+                           (["--set", "stretch.sky"], "expected STEP.NAME=VALUE"), (["--from", "colour"], "--from: expected one of"),
+                           (["--attempt", "9"], "has no attempt 9"), (["--crop", "1,2,3"], "expected 4 numbers")):
+            r = self.again(*args)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(want, r.stdout)
+        self.assertIn("stretch.sky", self.again("--settings").stdout)
+
+    def test_a_failed_step_leaves_no_attempt_and_is_run_again(self):
+        self.run_process("a_LP", field(), "--dry-run")
+        cli = os.path.join(self.tmp, "bin", "siril-cli")
+        good = open(cli).read()
+        with open(cli, "w") as f:
+            f.write(good.replace('    elif w[0] == "ght":', '    elif w[0] == "ght":\n        write(out, img[:, :9]); sys.exit(1)')
+                    .replace("img = src = None", "img = src = None\nout = sys.argv[sys.argv.index('-s') + 1][:-4] + '.fit'"))
+        r = self.again("--no-sxt")
+        self.assertIn("Siril step", r.stdout)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(glob.glob(os.path.join(self.dir, "*attempt*")), [])
+        with open(cli, "w") as f:
+            f.write(good)
+        r = self.again("--no-sxt")
+        self.assertIn("reuse crop background color offset; run stretch saturation", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_stars_are_split_in_the_attempt_folder(self):
+        rc = os.path.join(self.tmp, "bin", "rc-astro")
+        with open(os.path.join(self.tmp, "x"), "w"):
+            pass
+        os.makedirs(os.path.dirname(rc), exist_ok=True)
+        with open(rc, "w") as f:
+            f.write("#!/bin/sh\n[ \"$1\" = sxt ] || exit 2\ntouch \"$4/a.tif\" \"$4/a_stars.tif\"\n")
+        os.chmod(rc, 0o755)
+        self.run_process("a_LP", field(), "--dry-run")
+        r = self.again()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        files = os.listdir(os.path.join(self.dir, "attempt-001"))
+        self.assertIn("IC434_a_LP_attempt-001_starless.tif", files)
+        self.assertIn("IC434_a_LP_attempt-001_stars.tif", files)
+        self.assertEqual(len(self.attempt(1)["stars"]), 2)
 
 
 if __name__ == "__main__":
