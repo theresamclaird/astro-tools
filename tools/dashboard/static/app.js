@@ -200,6 +200,7 @@ function render() {
   else if (r.name === "jobs" && !READ_ONLY) html += r.arg ? renderJob(r.arg) : renderJobs();
   else if (r.name === "sky") html += renderSky();
   else if (r.name === "explore") html += `<div class="page-head"><h1>Explore</h1></div><div id="explore-slot"></div>`;
+  else if (r.name === "stack") html += `<div class="page-head"><div><h1>Stack</h1><div class="sub">Choose which frames go in, see what that costs, and stack them</div></div></div><div id="stack-slot"></div>`;
   else if (r.name === "sessions") html += renderSessions();
   else if (r.name === "backups" && !BACKUP_COPY) html += renderBackups();
   else html += renderOverview();
@@ -489,7 +490,7 @@ function renderTarget(id) {
   return `
   <div class="crumbs"><a href="#/">Overview</a> / ${esc(t.label)}</div>
   <div class="page-head"><div><h1>${esc(t.label)} <span class="secondary" style="font-weight:450">${esc(t.common)}</span></h1>
-    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}${t.sessions.length ? ` · <a href="#/explore/${encodeURIComponent(t.id)}">See it in the sky</a>` : ""}</div></div>
+    <div class="sub">${sites.map(siteLabel).join(" &nbsp; ") || "No light frames"}${t.notes ? ` · <a href="${fileURL(t.notes)}" target="_blank">notes.md</a>` : ""}${t.sessions.length ? ` · <a href="#/explore/${encodeURIComponent(t.id)}">See it in the sky</a>${BACKUP_COPY ? "" : ` · <a href="#/stack/${encodeURIComponent(t.id)}">Choose frames to stack</a>`}` : ""}</div></div>
     <span style="flex:1"></span>${t.sessions.length && JOBS.enabled ? stackControls(t) : ""}</div>
   <div class="tiles">
     <div class="card tile hero"><div class="label">Integration time${S.site !== "all" ? ` · ${esc(siteName(S.site === "home" ? "" : S.site))}` : ""}</div>
@@ -830,6 +831,7 @@ function bindPage(r) {
     Explore.show($("#explore-slot"), r.arg, S.site === "all" ? null : S.site === "home" ? "" : S.site);
     if (r.arg) { history.replaceState(null, "", "#/explore"); lastPage = "explore/"; }
   } else Explore.leave();
+  if (r.name === "stack") Stack.show($("#stack-slot"), r.arg); else Stack.leave();
   $$("[data-toggle-table]").forEach((b) => b.addEventListener("click", () => {
     const el = document.getElementById(b.dataset.toggleTable); el.hidden = !el.hidden;
     b.textContent = el.hidden ? "Show table" : "Hide table";

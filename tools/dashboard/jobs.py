@@ -10,7 +10,7 @@ Only these jobs exist, and every parameter is checked before anything runs:
   clean    astro-clean [SEESTAR] --dry-run | --yes (default: incoming/ and ASTRO_FETCH)
   ingest   astro-ingest [SOURCE] --dry-run | --yes
   backup   astro-backup [--full] [DESTINATION]
-  stack    astro-stack TARGET | --changed  [--dry-run]
+  stack    astro-stack TARGET [criteria from the Stack page] | --changed  [--dry-run]
   nightly  astro-nightly [SOURCE] --dry-run | --yes  [--no-backup]
 """
 import collections
@@ -129,6 +129,14 @@ def summarize(kind, mode, text):
         s["kept"] = dict(kept)
         s["app_open"] = "the Seestar app is open" in text
         s["no_backup"] = "nothing can be deleted" in text
+    if kind == "stack" and mode:
+        m = re.findall(r"^(\d+) frames \(([\d.]+) h\), (\d+) GB raw", text, re.M)
+        n = re.findall(r"^(\d+) stored master\(s\) reused, (\d+) new batch", text, re.M)
+        if m and n:
+            s["frames"], s["hours"] = sum(int(x[0]) for x in m), round(sum(float(x[1]) for x in m), 1)
+            s["stacks"], s["reused"], s["batches"] = len(m), sum(int(x[0]) for x in n), sum(int(x[1]) for x in n)
+            space = re.findall(r"~(\d+) GB needed at peak for the largest new batch, (\d+) GB free", text)
+            s["need_gb"], s["free_gb"] = max([int(x[0]) for x in space] or [0]), min([int(x[1]) for x in space] or [0])
     if kind in ("ingest", "nightly"):
         m = re.search(r"New files to add: (\d+) \(([\d.]+) GiB\)\s+already in archive: (\d+)", text)
         if m:
@@ -385,7 +393,21 @@ class JobManager:
                 args.append(t)
                 label += " " + t
                 group = p.get("group")
-                if group:
+                if p.get("criteria"):                  # the Stack page: a rule, checked and turned into options there
+                    import stacking
+                    c = stacking.clean(dict(p["criteria"], target=t) if isinstance(p["criteria"], dict) else None)
+                    if c["group"] not in {scope_filter(s["id"]) for s in target["sessions"]}:
+                        raise JobError("%s has no %s nights." % (t, c["group"]))
+                    db = stacking.Table(self.archive).open()
+                    try:
+                        found, have = stacking.count(db, c), stacking.exposures(db, c)
+                    finally:
+                        db.close()
+                    if not found["frames"]:
+                        raise JobError("No frames match this selection.")
+                    args = stacking.arguments(c, p.get("name") or "", have)
+                    label += ": %s" % (p.get("name") or "%s, %d frames" % (c["group"].replace("_", " "), found["frames"]))
+                elif group:
                     # One scope/filter of a target that has several, as astro-stack --changed does it.
                     if group not in {scope_filter(s["id"]) for s in target["sessions"]}:
                         raise JobError("%s has no %s nights." % (t, group))

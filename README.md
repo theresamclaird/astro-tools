@@ -628,6 +628,20 @@ they would from a terminal.
   (from its `README.txt`; a `final/` folder with the same name inherits them).
   Tick **Compare** on two to four images to view them side by side or, for two,
   with a swipe divider. Comparison links can be bookmarked.
+- **Stack**: choose which frames go into a stack. Pick a target and a scope,
+  site and filter (one stack never mixes them), then narrow by exposure,
+  elevation, Moon, star size and dates, or untick single nights. While you drag,
+  the page shows the hours and frames left, what each rule costs, about how much
+  more noise that means, and for every night which part is kept. Save a
+  selection under a name to use it again: it is a rule, not a list of files, so
+  nights you add later are picked up too. **Check the plan and disk space** runs
+  `astro-stack --dry-run`; stacking starts from there, after you confirm. The
+  page also shows the same `astro-stack` command for the terminal.
+  Star size works for frames Siril has measured, which stacking them once does;
+  the others are kept, and counted. Frames come from `astro-index`'s table
+  (`_tools/frames.sqlite`), which the page keeps up to date; the first time takes
+  a few minutes. Selections are in `_tools/selections.json` and are backed up;
+  the table is not, so the page is not there with `--backup-copy`.
 - **Explore**: the sky as it stood over one of your sites at any moment, with
   the Earth under it. Rise from the ground to orbit, watch daylight cross the
   globe, and see your pictures in their places among the stars, filling in as
@@ -872,6 +886,7 @@ stack was made; see `siril/examples/m31_week.ssf` and `run_m31_week.sh`.
     sites.tsv                                observing sites for site tags
     goals.tsv                                hours wanted per target and filter (astro-index)
     frames.sqlite                            astro-index's table; can be deleted, not backed up
+    selections.json                          selections saved on the dashboard's Stack page
     site-names.tsv                           optional site names, time zones, SQM and Clear Sky Chart keys (astro-dashboard)
     logs/                                    astro-backup logs
 ```
