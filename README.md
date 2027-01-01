@@ -441,7 +441,7 @@ astro-process TARGET [RUN] [--crop X,Y,W,H | --crop deep] [--sensor S] [--filter
               [--whiteref W] [--bg-degree N] [--sky TARGET] [--saturation A]
               [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
               [--desat-cyan A] [--no-sxt] [--set STEP.NAME=VALUE]... [--note TEXT]
-              [--work DIR] [--dry-run]
+              [--work DIR] [--dry-run] [--recipe broadband|dual-band|galaxy]
 astro-process TARGET [RUN] --attempt N [--set STEP.NAME=VALUE]... [--from STEP]
               [--edited STEP=FILE]
 astro-process TARGET --list
@@ -493,7 +493,22 @@ fields, so there is little real sky to measure:
   bright stars such as Alnitak, but it mutes real OIII, so don't use it on nebulae
   that have some.
 
-`--crop deep` (either mode) keeps the largest rectangle with nearly the lowest noise.
+**Galaxy recipe** (`--recipe galaxy`, for IR-cut stacks). A large galaxy such as M31 breaks
+the assumption that most of the field is sky: automatic background samples land on its halo
+and subtract it, and the sky comes out too dark for the outer disk to show.
+
+- **background:** finds the galaxy, keeps clear of it by `background.margin` (0.15 of its
+  size) to allow for halo too faint to see, and fits the sky that is left. A plane, or a
+  curve where a plane isn't enough;
+- **black point:** per channel, from that same sky, so it is neutral;
+- **stretch:** one GHS pass that puts the sky at `--sky` (default 0.10), with its steepest
+  point just above the sky. The rule was fitted to two M31 images stretched by hand;
+- **saturation:** 0.25.
+
+Attempts that start from a galaxy one use the recipe too. Dust-lane contrast and smaller
+stars are for Photoshop, with the starless and stars files.
+
+`--crop deep` (any recipe) keeps the largest rectangle with nearly the lowest noise.
 Use it when single-panel and mosaic nights share a stack, to drop the shallow outer
 panels and the seam around the deep area.
 

@@ -66,6 +66,20 @@ def field(h=1400, w=1000, seed=1):
     return (img + r.normal(0, 3e-5, img.shape)).astype("f4")
 
 
+def galaxy_field(h=1400, w=1100, seed=1, gradient=True):
+    """(image, the galaxy alone): a tilted disk with a wide faint halo, a bright core, stars and a sloping sky."""
+    r = np.random.default_rng(seed)
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    u, v = (x - 560) * .8 + (y - 680) * .6, (y - 680) * .8 - (x - 560) * .6
+    rad = np.hypot(u / 230, v / 75)
+    gal = 4e-3 * np.exp(-rad * 1.9) + 4e-4 * np.exp(-rad * .9) + .05 * np.exp(-rad * 14)
+    sky = .018 + (gradient * (4e-4 * x / w - 5e-4 * y / h))
+    img = np.stack([sky * k + gal * c for k, c in ((1.03, 1.1), (1, 1), (.98, .85))])
+    for sx, sy in zip(r.integers(20, w - 20, 150), r.integers(20, h - 20, 150)):
+        img[:, sy - 2:sy + 3, sx - 2:sx + 3] += r.uniform(.01, .3)
+    return (img + r.normal(0, 5e-5, img.shape)).astype("f4"), gal
+
+
 def write_fits(path, d, **keys):
     cards = ["SIMPLE  = T", "BITPIX  = -32", "NAXIS   = 3", "NAXIS1  = %d" % d.shape[2],
              "NAXIS2  = %d" % d.shape[1], "NAXIS3  = 3"]
@@ -221,6 +235,74 @@ class ProcessTest(unittest.TestCase):
         x, y, w, h = P.auto_crop(img)
         self.assertLess(y, 100)
         self.assertGreater(h, 2400)
+
+    # ---------------- galaxy recipe
+
+    def test_galaxy_background_leaves_the_halo_alone(self):
+        img, gal = galaxy_field()
+        r = self.run_process("a_IRCUT", img, "--recipe", "galaxy")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("subsky", self.script())
+        out = self.result("02_bg").mean(axis=0)
+        x, y, w, h = P.auto_crop(img)
+        gal = gal[y:y + h, x:x + w]
+        sky = np.median(out[gal < 2e-5])
+        for low, high in ((1e-4, 2e-4), (3e-4, 6e-4)):                   # faint halo, outer disk
+            zone = (gal > low) & (gal < high)
+            self.assertAlmostEqual(np.median(out[zone]) - sky, np.median(gal[zone]), delta=.12 * np.median(gal[zone]) + 1e-5)
+        corners = [np.median(out[a, b]) for a in (slice(0, 150), slice(-150, None)) for b in (slice(0, 150), slice(-150, None))]
+        self.assertLess(np.ptp(corners), 6e-5)                           # the slope was 9e-4
+
+    def test_galaxy_stretch(self):
+        img, gal = galaxy_field()
+        r = self.run_process("a_IRCUT", img, "--recipe", "galaxy")
+        out = self.result("05_stretch")
+        x, y, w, h = P.auto_crop(img)
+        gal = gal[y:y + h, x:x + w]
+        sky = np.median(out[:, gal < 1e-5], axis=1)
+        np.testing.assert_allclose(sky, .10, atol=.012)                  # neutral, at the target
+        halo, core = np.median(out[1][(gal > 1.5e-4) & (gal < 3e-4)]), out[1][gal > .03].mean()
+        self.assertGreater(halo, .14)
+        self.assertLess(core, .93)
+        self.assertEqual(self.script().count("\nght "), 1)
+        t = self.attempt(1)
+        self.assertEqual((t["mode"], t["steps"][1]["values"]["degree"]), ("galaxy", 1))
+
+    def test_galaxy_recipe_carries_over_and_resumes(self):
+        self.run_process("a_IRCUT", galaxy_field()[0], "--recipe", "galaxy")
+        first = self.attempt(1)
+        r = self.again("--attempt", "1", "--set", "saturation.amount=0.4")
+        self.assertIn("reuse crop background color offset stretch; run saturation", r.stdout)
+        shutil.rmtree(os.path.join(self.tmp, "work"))
+        r = self.again("--attempt", "1", "--from", "offset")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.attempt(3)["steps"][4]["values"], first["steps"][4]["values"])
+        r = self.again("--attempt", "1", "--recipe", "broadband")
+        self.assertIn("used the galaxy recipe", r.stdout)
+
+    def test_galaxy_with_an_edited_step(self):
+        """With your own background, the sky is found in that file."""
+        self.run_process("a_IRCUT", galaxy_field()[0], "--recipe", "galaxy")
+        mine = os.path.join(self.tmp, "mine.fit")
+        shutil.copyfile(self.stored("03_spcc"), mine)
+        r = self.again("--attempt", "1", "--edited", "color=" + mine)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        one, two = (self.attempt(n)["steps"][-2]["values"] for n in (1, 2))
+        self.assertAlmostEqual(one["D"], two["D"], delta=.1)
+
+    def test_galaxy_recipe_refuses_lp_stacks(self):
+        r = self.run_process("a_LP", galaxy_field()[0], "--recipe", "galaxy")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("LP filter", r.stdout)
+
+    def test_small_galaxy_and_no_galaxy(self):
+        img, gal = galaxy_field(seed=2)
+        plain = img - gal.astype("f4") * np.float32([1.1, 1, .85])[:, None, None]
+        plain[:, 600:640, 500:530] += 1e-3
+        r = self.run_process("a_IRCUT", plain, "--recipe", "galaxy")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        sky = np.median(self.result("05_stretch")[:, 100:400].reshape(3, -1), axis=1)
+        np.testing.assert_allclose(sky, .10, atol=.015)
 
     # ---------------- attempts
 
