@@ -17,6 +17,8 @@ Subcommands (night lists are read from stdin as "<night>\t<count>" lines):
       Prints how to cover the given nights:
         REUSE\t<master path>\t<frames stacked>\t<night,night,...>
         NEW\t<batch number>\t<night>\t<count>
+      A night of which only some frames are selected is called <night>#<digest>,
+      where the digest stands for exactly those frames (see pick_frames.py).
       A stored master is reused only if it was made with the same settings and
       every night in it is in the selection with the same frame count (a night
       that has since gained frames invalidates the master). Reused masters never

@@ -202,7 +202,7 @@ If a different filter clearly wins, change the filter in `tools/stack/astro-stac
    astro-stack M31
    ```
 
-5. The result is `Targets/M31_Andromeda-Galaxy/processing/<date>_siril-all/M31_Andromeda-Galaxy_<date>_siril-all_linear.fit`, with a `README.txt` (nights, settings, masters used) and the log.
+5. The result is `Targets/M31_Andromeda-Galaxy/processing/<date>_siril-all_S50_IRCUT/M31_Andromeda-Galaxy_<date>_siril-all_S50_IRCUT_linear.fit`, with a `README.txt` (nights, settings, masters used) and the log.
 6. Delete the run's scratch folder in `/data/astro-work/` once the result is there. The batch masters are kept in the archive.
 
 ### What happens to each new batch
@@ -222,9 +222,12 @@ The masters are then plate-solved, registered together, and averaged, weighted b
 | Option | Use |
 | --- | --- |
 | `--nights GLOB` | Only some nights, e.g. `'2026-10-1*'` |
+| `--exposure S` | Only frames of this exposure, e.g. `10`. Without it, each exposure gets its own stack |
+| `--where CONDITION` | Only frames that meet a condition, e.g. `"moon_alt < 0 and altitude > 35"` (see `astro-index --help`) |
+| `--mix-exposures` | One stack of all exposures |
 | `--min-frames N` | Skip nights with fewer frames (default 50; drops test shots) |
 | `--rebuild` | Ignore stored masters and stack everything again |
-| `--name NAME` | Name of the result folder (default `<today>_siril-all`) |
+| `--name NAME` | Name of the result folder (default e.g. `<today>_siril-all_S30-TX_LP`) |
 | `--keep` | Keep each batch's registered frames (large) |
 | `--adopt FILE --frames N` | Record an existing master as covering the `--nights` selection |
 

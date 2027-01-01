@@ -296,7 +296,8 @@ standard one with `brew install rsync`; `astro-backup` uses it automatically.
 ### astro-stack
 
 ```
-astro-stack TARGET [--nights GLOB] [--min-frames N] [--batch-max N] [--work DIR] [--name NAME]
+astro-stack TARGET [--nights GLOB] [--exposure S[,S]] [--where CONDITION] [--mix-exposures]
+                   [--min-frames N] [--batch-max N] [--work DIR] [--name NAME]
                    [--rebuild] [--keep] [--dry-run]
 astro-stack TARGET --nights GLOB --adopt MASTER.fit --frames N
 astro-stack --changed [--min-frames N] [--batch-max N] [--work DIR] [--rebuild] [--keep] [--dry-run]
@@ -307,12 +308,32 @@ or a unique prefix (`M31`). Start with `--dry-run`: it lists the nights, which
 stored batch masters will be reused, how the rest are batched, and the scratch
 space needed.
 
+**Choosing frames.** By default every night goes in. To stack part of the data:
+
+```bash
+astro-stack M42 --nights '*_IRCUT'                                  # LP filter off, all exposures
+astro-stack M42 --nights '*_IRCUT' --exposure 10                    # only the 10 s frames
+astro-stack M42 --nights '*_IRCUT' --where "moon_alt < 0 and altitude > 35"
+```
+
+- `--where` takes any condition `astro-index find` does; try it there first to see
+  how many frames it leaves. Conditions on Siril's measurements (`fwhm`, `stars`...)
+  leave out frames that haven't been measured, and say how many.
+- **Exposures are never mixed** unless you ask. When the nights hold more than one,
+  each gets a stack of its own: 10 s keeps a bright core from clipping, 30 s is
+  cleaner in faint dust, and you can blend the two. `--mix-exposures` puts them in
+  one stack, as astro-stack did before it told them apart; use it to go on using
+  masters stored from such nights.
+- The worst 10% by sharpness and by sky background are still dropped from whatever
+  you select.
+
 **Incremental.** Every batch master is kept in
 `Targets/<target>/processing/batch-masters/`, with a `.txt` beside it listing
 the settings and the nights (with frame counts) that went into it. A later run
 reuses any stored master whose nights are all still selected with the same
 frame counts, stacks only the nights not covered, and combines all the masters.
-So after a new night, re-running `astro-stack M31` stacks just that night. A
+A selection from a night is recognized by exactly which frames are in it, so asking
+for the same frames again, in any words, reuses the work. So after a new night, re-running `astro-stack M31` stacks just that night. A
 master is not reused when one of its nights has gained or lost frames, when the
 pipeline settings change, or with `--rebuild` (stack everything again).
 Outdated masters stay in the store; delete them when you no longer want them.
@@ -336,15 +357,19 @@ frames it stacked (for weighting). The file is copied, not moved.
   background → stack (winsorized sigma clipping, noise weighting) → keep the
   batch master and delete the batch's intermediates. With several batches, the
   masters are plate-solved, registered together and averaged, weighted by the
-  number of frames in each.
+  number of frames in each (by noise with `--mix-exposures`, since frames of
+  different lengths don't count the same).
 - An interrupted run loses at most the batch in progress: each master goes into
   the store as soon as it's finished.
 - Separate files only: Siril 1.4 doesn't record registration data when
   plate-solving a single-file (FITSEQ) sequence.
-- Nights with fewer than `--min-frames` (default 50) are skipped; all selected
+- Nights with fewer than `--min-frames` (default 50) are skipped, counting each
+  exposure on its own and only the frames that meet `--where`; all selected
   nights must share one scope and filter (from the folder names).
 - The result (32-bit linear FITS), a README listing the nights, and the log go to
-  `Targets/<target>/processing/<date>_siril-all/`.
+  `Targets/<target>/processing/<date>_siril-<what>_<scope>_<filter>/`. `<what>` is
+  `all`, or the exposure (`30s`) when the nights hold others too, and a short code
+  for a `--where` condition, which the README spells out. `--name` overrides it.
 - Needs Siril 1.4+: `siril-cli` on the PATH, `/Applications/Siril.app`, or the
   Flatpak (`org.siril.Siril`), which must be allowed to see the archive and
   scratch disk: `flatpak override --user --filesystem=/run/media/$USER --filesystem=/data org.siril.Siril`.
@@ -353,7 +378,8 @@ frames it stacked (for weighting). The file is copied, not moved.
 For each queued target, the new nights are grouped by scope and filter, and each
 group is stacked together with all of that target's nights of the same scope and
 filter (mosaic or not), so every result is the target's full stack including the
-new night. Thanks to the stored batch masters, that costs one small batch plus the
+new night. When the target has several exposures, only those of the new nights are
+stacked again. Thanks to the stored batch masters, that costs one small batch plus the
 combine. Runs are named `<today>_siril-all_<scope>_<filter>`, e.g.
 `2026-10-20_siril-all_S50_IRCUT`.
 
