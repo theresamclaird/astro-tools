@@ -338,6 +338,12 @@ master is not reused when one of its nights has gained or lost frames, when the
 pipeline settings change, or with `--rebuild` (stack everything again).
 Outdated masters stay in the store; delete them when you no longer want them.
 
+**One at a time.** Siril uses most of the free memory, so two stacks at once can run out and
+crash. A second `astro-stack` (from a terminal, the dashboard or `astro-nightly`) says what is
+running and waits for it, then plans its own work, reusing what the first one stored. The lock
+ends by itself with the run that holds it, even if that is killed. `--dry-run` and `--adopt`
+don't wait.
+
 `--adopt` puts an existing master (from a run before the store existed) into
 the store as covering the nights matched by `--nights`; `--frames` is how many
 frames it stacked (for weighting). The file is copied, not moved.
