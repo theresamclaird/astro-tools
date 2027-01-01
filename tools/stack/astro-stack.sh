@@ -83,6 +83,12 @@
 # Separate files only: Siril 1.4 doesn't record registration data when
 # plate-solving a single-file (FITSEQ) sequence.
 #
+# One at a time. Siril sizes its work to most of the free memory, so two stacks at
+# once can run out and crash. A second astro-stack waits for the first to finish,
+# then plans its work, so it reuses what that one stored. The lock is
+# .astro-stack.lock in the default scratch folder (whatever --work says) and ends
+# with the run that holds it, even if that is killed. --dry-run and --adopt don't wait.
+#
 # All nights must share one scope and filter (read from the folder names,
 # <date>_<S50|S30>[_mosaic]_<FILTER>); mixing them is refused.
 # The machine is kept awake for the run (systemd-inhibit / caffeinate).
@@ -141,10 +147,40 @@ resolve_target() {
   [ "$n" -eq 1 ] && echo "$found"
 }
 
+# ---- one stack at a time on this computer ----
+# The lock is on file descriptor 9, which Siril and the astro-stack runs started from here
+# inherit: it lasts until all of them are gone, and needs no cleaning up. (python3 rather
+# than flock, which macOS lacks.)
+lock_fd() { python3 -c 'import fcntl, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | (fcntl.LOCK_NB if sys.argv[1] == "try" else 0))
+except BlockingIOError:
+    sys.exit(75)' "$1"; }
+take_turn() {      # $1: what this run is stacking
+  [ "$DRY" -eq 0 ] && [ -z "$ADOPT" ] && [ -z "${ASTRO_STACK_LOCKED:-}" ] || return 0
+  local dir="${ASTRO_WORK:-/data/astro-work}" lock rc=0
+  mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ] || { dir="$WORK_ROOT"; mkdir -p "$dir" 2>/dev/null || true; }
+  lock="$dir/.astro-stack.lock"
+  ( : >> "$lock" ) 2>/dev/null || { echo "Can't write $lock, which keeps two stacks from running at once"; exit 1; }
+  exec 9<> "$lock"
+  lock_fd try || rc=$?
+  if [ "$rc" -eq 75 ]; then
+    echo "Another astro-stack is running: $(head -1 "$lock")"
+    echo "Waiting for it to finish, as two at once can run out of memory ($(date +%T)). Ctrl-C to give up."
+    rc=0; lock_fd wait || rc=$?
+    [ "$rc" -ne 0 ] || echo "It has finished; starting ($(date +%T))."
+  fi
+  [ "$rc" -eq 0 ] || { echo "Could not lock $lock"; exit 1; }
+  echo "$1, since $(date '+%F %T') (process $$)" > "$lock"
+  export ASTRO_STACK_LOCKED=1
+}
+
 # ---- --changed: stack every target astro-ingest queued ----
 if [ "$CHANGED" -eq 1 ]; then
   QUEUE="$ARCHIVE/_tools/stack-queue.tsv"
   if ! [ -s "$QUEUE" ]; then echo "Nothing queued for stacking ($QUEUE is empty or missing)."; exit 0; fi
+  take_turn "the queued nights (--changed)"
   Q="$(mktemp -d)"; trap 'rm -rf "$Q"' EXIT
   : > "$Q/cand"; : > "$Q/drop"
   echo "Queued nights ($QUEUE):"
@@ -217,6 +253,7 @@ fi
 TDIR="$(resolve_target "$TARGET" || true)"
 [ -n "$TDIR" ] || { echo "No unique target matching '$TARGET' with a raw/ folder in $ARCHIVE/Targets"; exit 1; }
 TNAME="$(basename "$TDIR")"
+take_turn "$TNAME"
 
 # ---- pick the nights ----
 SEL=(); ID=(); CNT=(); EXPS=(); OTHERS=0; TOTAL=0; KEY=""; BYTES=0; SECS=0
