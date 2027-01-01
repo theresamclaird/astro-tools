@@ -7,7 +7,7 @@ numbered attempt, and a new attempt can start from an earlier one.
                 [--whiteref W] [--bg-degree N] [--sky TARGET] [--saturation A]
                 [--dual-band | --no-dual-band] [--ha NM,WIDTH] [--oiii NM,WIDTH]
                 [--desat-cyan A] [--no-sxt] [--set STEP.NAME=VALUE]... [--note TEXT]
-                [--work DIR] [--dry-run] [--recipe broadband|dual-band|galaxy]
+                [--work DIR] [--dry-run] [--recipe broadband|dual-band|galaxy|nebula]
   astro-process TARGET [RUN] --attempt N [--set STEP.NAME=VALUE]... [--from STEP]
                 [--edited STEP=FILE]
   astro-process TARGET --list
@@ -23,6 +23,8 @@ Recipes:
            dual-band   nebulae through the LP filter (the default for LP stacks; --dual-band
                        and --no-dual-band are short for this and broadband)
            galaxy      a galaxy through the IR-cut filter, however much of the field it fills
+           nebula      a nebula through the IR-cut filter, with cleaner hydrogen from the target's
+                       LP stack when that helps
 
 Attempts:
   --attempt N  start from attempt N: its settings, with any changes you give. Only the
@@ -102,6 +104,19 @@ The galaxy recipe differs from broadband in these steps:
   sky         black point that darkens the sky to sky.level, which keeps the galaxy lifted
   saturation  gentler
 
+The nebula recipe differs from broadband in these steps:
+  crop        the well-covered area ("deep")
+  background  as in dual-band mode: a plane through dark patches only
+  offset      as in dual-band mode: black point per channel from the same dark patches
+  hydrogen    04_hydrogen: aligns the target's LP stack (hydrogen.stack: auto = the newest, none,
+              or a run) and takes the fine detail of the hydrogen from whichever stack is cleaner.
+              Broad colour stays as the IR-cut stack has it, so blue reflection nebulae stay blue.
+              Left out when the LP stack is no cleaner, is blurrier, or shows something else.
+              hydrogen.amount (1.6) strengthens the hydrogen beyond what was measured; 1 keeps that
+  stretch     05_stretch: lifts faint dust strongly and holds down broad brightness separately, so
+              a bright core keeps its detail. There is no stretch2 or sky step
+  saturation  none by default: stretch.color sets the colour
+
 Each attempt is a folder, processing/<run>/attempt-NNN/, holding the TIFFs, README.txt (the
 steps and the values used), attempt.json (the same for programs, with the software versions)
 and any file of your own it used. Numbers run across all of the target's stacks.
@@ -112,7 +127,7 @@ measured again when an earlier step changes; ones you set stay as you set them. 
 is a consistent starting point, not a replacement for judging it.
 """
 import argparse, collections, contextlib, datetime, fcntl, glob, hashlib, json, os, re, shutil
-import subprocess, sys
+import subprocess, sys, tempfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -542,6 +557,148 @@ def sky_surface(med, sky, degree):
     return coef, box_mean(med.mean(axis=0) - terms @ np.mean(coef, axis=0), 2)
 
 
+# ---------------------------------------------------------------- nebulae
+
+def small(a, block):
+    """Median of each block: the image without its stars."""
+    ny, nx = a.shape[0] // block, a.shape[1] // block
+    return np.median(a[:ny * block, :nx * block].reshape(ny, block, nx, block).swapaxes(1, 2).reshape(ny, nx, -1), axis=2)
+
+
+def broad(a, block=4, r=12, eps=0.02):
+    """Broad brightness without stars, following strong edges (a guided filter), so that holding it
+    down doesn't leave halos along them."""
+    s = small(a, block)
+    m = box_mean(s, r)
+    v = np.maximum(box_mean(s * s, r) - m * m, 0)
+    k = v / (v + eps)
+    return enlarge(box_mean(k, r) * s + box_mean(m - k * m, r), a.shape[0], a.shape[1], 0, block)
+
+
+def channel_noise(c):
+    """Noise of one channel, from pixels 2 rows and columns apart."""
+    d = (c[2:, 2:] - c[:-2, :-2])[::3, ::3]
+    d = d[d != 0]
+    return float(1.4826 * np.median(np.abs(d - np.median(d))) / 2 ** 0.5) if d.size else 0.0
+
+
+def star_width(c, noise):
+    """Typical width (FWHM, pixels) of the stars in a channel, or None when it has too few."""
+    mid = c[3:-3, 3:-3]
+    peak = (mid > 60 * noise) & (mid < 0.5)
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+        peak &= mid >= c[3 + dy:c.shape[0] - 3 + dy, 3 + dx:c.shape[1] - 3 + dx]
+    y, x = np.nonzero(peak)
+    y, x = y + 3, x + 3
+    floor = np.min([c[y + dy, x + dx] for dy in (-3, 3) for dx in (-3, 3)], axis=0)
+    top = c[y, x] - floor
+    sharp = top > 0.5 * c[y, x]                       # a star, not a bump in the nebula
+    if sharp.sum() < 20:
+        return None
+    side = np.mean([c[y + dy, x + dx] for dy, dx in ((0, 2), (2, 0), (0, -2), (-2, 0))], axis=0) - floor
+    ratio = float(np.median(np.clip(side[sharp] / top[sharp], 0.001, 0.99)))
+    return 2.355 * (2 / -np.log(ratio)) ** 0.5
+
+
+def hydrogen(x):
+    """Red beyond what the other channels explain."""
+    return x[0] - (x[1] + x[2]) / 2
+
+
+HYDROGEN_GAIN = 1.15          # the LP stack must make the hydrogen at least this much cleaner
+HYDROGEN_BLUR = 1.25          # and its stars may be at most this much wider
+
+
+def blend_hydrogen(a, lp, amount):
+    """Take the fine detail of the hydrogen from a and lp, each weighted by how clean it is.
+
+    a (IR-cut) and lp are aligned, with their sky at 0; pixels lp doesn't cover are NaN. Returns
+    (new red channel or None, facts, why not). lp can't see starlight reflected by dust, so broad
+    colour always stays as a has it: otherwise blue nebulae turn purple."""
+    have = np.isfinite(lp).all(axis=0) & (a != 0).all(axis=0)
+    if have.mean() < 0.2:
+        return None, {}, "it covers too little of this field"
+    lp = np.where(have, lp, 0)
+    noise = [channel_noise(c) for c in a]
+    ha, hl = hydrogen(a), hydrogen(lp)
+    ea, el = channel_noise(np.where(have, ha, 0)), channel_noise(hl)
+    facts = {}
+    if min(ea, el) <= 0:
+        return None, facts, "its noise can't be measured"
+    block = 16
+    ba, bl, whole = small(ha, block), small(hl, block), small(have.astype(np.float32), block) == 1
+    m = whole & (bl > 3 * el) & (bl < 60 * el)
+    if m.sum() < 30:
+        return None, facts, "it shows too little hydrogen"
+    # Compare local structure: two unrelated or misaligned nebulae both have a bright middle
+    maps = [np.arcsinh(v / e) for v, e in ((ba, ea), (bl, el))]
+    ground = np.maximum(box_mean(whole.astype(float), 3), 1e-3)
+    maps = [v - box_mean(v * whole, 3) / ground for v in maps]
+    facts["agreement"] = agree = float(np.corrcoef(*(v[m] for v in maps))[0, 1])
+    scale = float(np.median(ba[m & (ba > 0)] / bl[m & (ba > 0)])) if (m & (ba > 0)).sum() >= 30 else 0
+    if not agree >= 0.2 or scale <= 0:
+        return None, facts, "the two stacks don't show the same hydrogen (agreement %.2f)" % agree
+    wa, wl = star_width(a[1], noise[1]), star_width(lp[1], channel_noise(lp[1]))
+    if wa and wl:
+        facts.update(stars=wa, lp_stars=wl)
+        if wl > HYDROGEN_BLUR * wa:
+            return None, facts, "it is blurrier (stars %.1f px wide, against %.1f)" % (wl, wa)
+    share = ea ** 2 / (ea ** 2 + (scale * el) ** 2)
+    gain = 1 / (1 - share) ** 0.5
+    facts.update(scale=scale, share=share, gain=gain)
+    if gain < HYDROGEN_GAIN:
+        return None, facts, "it is too noisy to make a difference (hydrogen x%.2f cleaner)" % gain
+
+    # where lp may be used: not on stars or their glow, nor where the nebula is bright enough anyway
+    shape = ha.shape
+    glow = a[1] - enlarge(small(a[1], 32), *shape, 0, 32)
+    clear = have.astype(np.float32)
+    for level, r in ((8, 3), (300, 10), (2000, 24), (8000, 48)):
+        clear[box_mean((glow > level * noise[1]).astype(np.float32), r) > 1e-4] = 0
+    bright = enlarge(box_mean(ba, 1), *shape, 0, block) / ea
+    clear = box_mean(clear * np.clip(1.5 - bright / 60, 0, 1), 2) * have
+
+    def spread(v, r=24):
+        return box_mean(box_mean(v, r), r)
+    cover = spread(clear)
+    diff = scale * hl - ha
+    fine = diff - spread(diff * clear) / np.maximum(cover, 0.02)
+    use = clear * np.clip((cover - 0.25) / 0.25, 0, 1)
+    red = a[0] + share * use * fine
+    if amount > 1:
+        faint = box_mean(scale * hl, 2)
+        extra = np.clip(faint / (scale * el) / 1.5 - 0.5, 0, 1) * np.maximum(faint, 0)
+        near = box_mean(use, 6)                       # carry it across small stars, or each leaves a grey dot
+        filled = box_mean(extra * use, 6) / np.maximum(near, 0.05)
+        red += (amount - 1) * have * (use * extra + (1 - use) * filled * np.clip((near - 0.1) / 0.3, 0, 1))
+    facts["used"] = float((use > 0.5).mean())
+    return red.astype(np.float32), facts, ""
+
+
+def nebula_stretch(x, s):
+    """Brightness range of a nebula into a picture. x: the image in units of its noise, sky at 0.
+
+    Brightness goes through a curve that is straight near the noise and logarithmic above. Its broad
+    part then sets how bright each area ends up, and detail is added back on top, so the core can be
+    held down without losing what is in it."""
+    lum = np.tensordot(LUMINANCE, x, 1)
+    curve = np.arcsinh(np.maximum(lum, -3) / (2 * s["soft"])) / 8.1
+    base = broad(curve)
+    # in a faint nebula, don't lift the noise to the brightness of a core
+    top = max(float(np.percentile(base[::8, ::8], 99.98)), float(np.arcsinh(150 / (2 * s["soft"])) / 8.1))
+    level = np.clip(base / top, 0, 1.1)
+    detail = (curve - base) * s["core"] / top * (1 + (s["detail"] - 1) * np.clip((level - 0.15) / 0.2, 0, 1))
+    y = s["sky"] + (1 - s["sky"]) * (s["core"] * level ** s["contrast"] + detail)
+    y = np.clip(np.where(y > 0.75, 0.75 + 0.25 * np.tanh((y - 0.75) / 0.25), y), 0, 1).astype(np.float32)
+    ratio = np.clip(x / np.maximum(lum, 0.5), 0.05, 4)
+    fade = 0.15 + s["fade"] * level ** 1.5 * (1 - 0.6 * np.clip((level - 0.72) / 0.25, 0, 1))
+    out = y * ratio ** (np.clip(lum / 8, 0, 1) * s["color"] * (1 - np.minimum(fade, 1)))   # no colour from noise
+    out *= y / np.maximum(np.tensordot(LUMINANCE, out, 1), 1e-6)
+    most = out.max(axis=0)                            # too strong for the screen: toward white, same brightness
+    out = np.where(most > 1, y + (out - y) * np.clip((1 - y) / np.maximum(most - y, 1e-6), 0, 1), out)
+    return np.clip(out, 0, 1).astype(np.float32), top
+
+
 # ---------------------------------------------------------------- Siril
 
 def siril_step(siril, workdir, name, lines, log):
@@ -681,7 +838,24 @@ GALAXY = {
     "saturation": {"amount": S(0.25, UNIT, "0 skips it")},
     "stars": STARS,
 }
-TABLES = {"broadband": BROADBAND, "dual-band": DUAL, "galaxy": GALAXY}
+NEBULA = {
+    "crop": {"area": S("deep", area, CROP["area"].help)},
+    "background": DUAL["background"],
+    "color": BROADBAND["color"],
+    "offset": DUAL["offset"],
+    "hydrogen": {"stack": S("auto", name_text, "LP stack to take hydrogen from, if it helps: auto (the newest), none, or a run"),
+                 "amount": S(1.6, number(1, 3), "strength of the hydrogen; 1 keeps it as measured")},
+    "stretch": {"sky": S(0.05, UNIT, "sky brightness"),
+                "core": S(0.66, UNIT, "brightness of the brightest part of the nebula"),
+                "contrast": S(1.4, number(0.5, 3), "lower lifts the outer clouds more"),
+                "detail": S(2.0, number(0, 5), "strength of fine structure in the nebula"),
+                "soft": S(6.0, number(1, 50), "where the lift of faint parts eases off, in units of noise"),
+                "color": S(1.2, number(0, 3), "strength of colour; 1 keeps the measured colour"),
+                "fade": S(0.3, UNIT, "how far bright areas fade toward white")},
+    "saturation": {"amount": S(0.0, UNIT, "extra saturation at the end; 0 skips it")},
+    "stars": STARS,
+}
+TABLES = {"broadband": BROADBAND, "dual-band": DUAL, "galaxy": GALAXY, "nebula": NEBULA}
 
 
 def defaults(mode):
@@ -842,8 +1016,8 @@ def dual_background_step(work, prev, s):
     return out
 
 
-def dual_color_step(work, prev, s):
-    sensor = work.sensor if s["sensor"] == "auto" else s["sensor"]
+def dual_color_commands(s, sensor):
+    """(Siril commands, what they use) for the colour calibration of an LP stack."""
     args = [q("-oscsensor=" + sensor)]
     if s["filter"] != "auto":
         args += [q("-oscfilter=" + s["filter"]), q("-whiteref=" + s["whiteref"])]
@@ -853,7 +1027,13 @@ def dual_color_step(work, prev, s):
         for ch, (wl, bw) in (("r", s["ha"]), ("g", s["oiii"]), ("b", s["oiii"])):
             args.append("-%swl=%g -%sbw=%g" % (ch, wl, ch, bw))
         desc = "narrowband, Ha %g/%g nm, OIII %g/%g nm" % tuple(s["ha"] + s["oiii"])
-    out, txt = work.siril(prev, ["platesolve -force", "spcc " + " ".join(args)])
+    return ["platesolve -force", "spcc " + " ".join(args)], desc
+
+
+def dual_color_step(work, prev, s):
+    sensor = work.sensor if s["sensor"] == "auto" else s["sensor"]
+    lines, desc = dual_color_commands(s, sensor)
+    out, txt = work.siril(prev, lines)
     work.note("03 plate-solve + SPCC (%s; %s)%s" % (sensor, desc, spcc_factors(txt)))
     return out
 
@@ -1049,6 +1229,78 @@ def galaxy_sky_step(work, prev, s):
     return out
 
 
+def nebula_hydrogen_step(work, prev, s):
+    """Cleaner hydrogen from the target's LP stack, if it has one and that helps."""
+    if not work.lp:
+        work.note("04 hydrogen: %s" % ("LP stack not used" if s["stack"] == "none" else "no LP stack of this target"))
+        return prev
+    run, path, sensor = work.lp
+    commands = []
+    tmp = tempfile.mkdtemp(prefix="align-", dir=work.dir)
+    try:
+        # If this fails (the star catalogue is online), stop: "left out" would be stored as the answer
+        lines, _ = dual_color_commands(defaults("dual-band")["color"], sensor)
+        siril_step(work.siril_cmd, tmp, "a_00002", ["load " + q(path)] + lines + ["save " + q(os.path.join(tmp, "a_00002"))], work.log)
+        shutil.copyfile(prev, os.path.join(tmp, "a_00001.fit"))
+        align = ["setref a_ 1", "register a_ -2pass -transf=homography", "seqapplyreg a_ -framing=current -interp=lanczos4"]
+        commands = lines + align
+        try:
+            aligned, _ = siril_step(work.siril_cmd, tmp, "r_a_00002", align, work.log)
+        except SystemExit:
+            if s["stack"] != "auto":
+                raise
+            work.note("04 hydrogen: %s not used: it could not be aligned with this stack (see the log)" % run)
+            return prev
+        lp = read_fits(aligned)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    data = read_fits(prev)
+    if lp.shape != data.shape:
+        die("hydrogen: the aligned LP stack has another size than this one")
+    pts = work.dark_patches(data)
+    sky = np.median(box_medians(data, pts, 24), axis=0)
+    gone = (lp == 0).any(axis=0)
+    both = [p for p in pts if not gone[p[1] - 30:p[1] + 30, p[0] - 30:p[0] + 30].any()]
+    red, facts, why = None, {}, "it covers too few of the dark patches"
+    if len(both) >= 9:
+        lp -= fit_background(lp, both, 1)
+        lp -= np.median(box_medians(lp, both, 24), axis=0)[:, None, None].astype(np.float32)
+        lp[:, gone] = np.nan
+        empty = data == 0
+        light = data - sky[:, None, None].astype(np.float32)
+        light[empty] = 0
+        red, facts, why = blend_hydrogen(light, lp, s["amount"])
+    work.values.update(facts, stack=run, blended=red is not None)
+    if red is None:
+        work.note("04 hydrogen: %s not used: %s" % (run, why))
+        return prev
+    data[0] = np.where(empty[0], 0, np.clip(red + sky[0], 0, 1))
+    out = work.path(".fit")
+    write_like(prev, out, data)
+    work.commands = commands
+    work.note("04 hydrogen: fine detail from %s (weight %.2f, x%.1f cleaner, agreement %.2f), in %.0f%% of the field; amount %g"
+              % (run, facts["share"], facts["gain"], facts["agreement"], 100 * facts["used"], s["amount"]))
+    return out
+
+
+def nebula_stretch_step(work, prev, s):
+    """Faint dust lifted, a bright core held down."""
+    data = read_fits(prev)
+    if data.shape[0] != 3:
+        die("the nebula recipe needs a colour stack")
+    pts, noise, empty = work.dark_patches(data), pixel_noise(data), (data == 0).all(axis=0)
+    sky = np.median(box_medians(data, pts, 24), axis=0)
+    image, top = nebula_stretch((data - sky[:, None, None].astype(np.float32)) / np.float32(noise), s)
+    image[:, empty] = 0
+    out = work.path(".fit")
+    write_like(prev, out, image)
+    got = np.median(box_medians(image, pts, 24), axis=0)
+    work.values.update(sky=sky.tolist(), noise=noise, top=top, sky_after=got.tolist())
+    work.note("05 stretch: nebula curve, core %g, contrast %g, detail %g, soft %g, color %g, fade %g; dark patches now R/G/B %s (target %.2f)"
+              % (s["core"], s["contrast"], s["detail"], s["soft"], s["color"], s["fade"], " ".join("%.3f" % v for v in got), s["sky"]))
+    return out
+
+
 def saturation_step(work, prev, s):
     """Saturation, and the TIFF."""
     lines, cyan = [], s.get("desat_cyan", 0)
@@ -1076,6 +1328,9 @@ STEPS = {
                ("offset", "04_offset", galaxy_offset_step), ("blue", "04_blue", galaxy_blue_step),
                ("stretch", "05_stretch", galaxy_stretch_step), ("sky", "07_stretched", galaxy_sky_step),
                ("saturation", "08_final", saturation_step)],
+    "nebula": [("crop", "01_crop", crop_step), ("background", "02_bg", dual_background_step), ("color", "03_spcc", color_step),
+               ("offset", "04_offset", dual_offset_step), ("hydrogen", "04_hydrogen", nebula_hydrogen_step),
+               ("stretch", "05_stretch", nebula_stretch_step), ("saturation", "08_final", saturation_step)],
 }
 
 
@@ -1093,11 +1348,11 @@ def file_digest(path):
     return h.hexdigest()
 
 
-def plan(mode, settings, sensor, start, siril_version, edited=None):
+def plan(mode, settings, sensor, start, siril_version, edited=None, lp=None):
     """[{step, file, run, key}]: every step with the fingerprint of all that leads to its result.
 
     `start` identifies the stack. `edited` = (step, sha256) puts your own file in place of that step's
-    result: the steps up to it then don't matter, and aren't in the plan."""
+    result: the steps up to it then don't matter, and aren't in the plan. `lp` identifies the LP stack."""
     key, out = digest(VERSION, "stack", start), []
     names = [n for n, _, _ in STEPS[mode]]
     for step, fname, run in STEPS[mode]:
@@ -1109,6 +1364,8 @@ def plan(mode, settings, sensor, start, siril_version, edited=None):
             used = dict(settings[step])
             if used.get("sensor") == "auto":
                 used["sensor"] = sensor
+            if step == "hydrogen":
+                used["stack"] = lp
             key = digest(VERSION, mode, step, used, siril_version, key)
         out.append({"step": step, "file": "%s_%s" % (fname, key), "run": run, "key": key})
     return out
@@ -1121,6 +1378,7 @@ class Work:
         self.dir, self.siril_cmd, self.sensor = folder, siril, sensor
         self.log = os.path.join(folder, "astro-process.log")
         self.patches, self.sky, self.name = None, None, None
+        self.lp = None                    # (run, path, sensor) of the LP stack the nebula recipe may use
 
     # what steps use
     def path(self, ext):
@@ -1351,11 +1609,29 @@ def shortcuts(a, mode):
     """The options that stand for a setting, as STEP.NAME=VALUE."""
     names = [("crop", "crop.area"), ("bg_degree", "background.degree"), ("sensor", "color.sensor"),
              ("filter", "color.filter"), ("whiteref", "color.whiteref"), ("saturation", "saturation.amount"),
-             ("sky", "stretch.sky" if mode == "dual-band" else "sky.level")]
+             ("sky", "stretch.sky" if mode in ("dual-band", "nebula") else "sky.level")]
     if mode == "dual-band":
         names += [("ha", "color.ha"), ("oiii", "color.oiii"), ("desat_cyan", "saturation.desat_cyan")]
     return ["%s=%s" % (name, getattr(a, opt)) for opt, name in names if getattr(a, opt) is not None] + \
         (["stars.split=no"] if a.no_sxt else [])
+
+
+def find_lp(proc, run, wanted):
+    """(run, path, sensor) of the LP stack to take hydrogen from, or None. auto: the newest, of the same scope if it has one."""
+    if wanted == "none":
+        return None
+    runs = [find_dir(proc, wanted, "run")] if wanted != "auto" else sorted(d for d in os.listdir(proc) if d != run)
+    found = []
+    for d in runs:
+        for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(proc, d)), "*_linear.fit")))[:1]:
+            with open(path, "rb") as f:
+                hdr, _ = read_header(f)
+            if is_dual_band(hdr, d) and hdr.get("NAXIS3") == "3":
+                found.append((d, path, sensor_for(hdr) or "ZWO Seestar S50 Pro"))
+    if wanted != "auto" and not found:
+        die("hydrogen.stack: %s is not a colour stack shot through the LP filter" % runs[0])
+    scope = [x for x in found if x[0].split("_")[-2:-1] == run.split("_")[-2:-1]]
+    return (scope or found or [None])[-1]
 
 
 def find_edited(a, mode, base, same_stack):
@@ -1433,9 +1709,9 @@ def main():
                 settings[step][k] = v
     before = base["settings"] if base else json.loads(json.dumps(settings))
     changed = [change(settings, mode, c) for c in shortcuts(a, mode) + a.sets]
-    if mode == "galaxy" and is_dual_band(hdr, run) and settings["color"]["filter"] == GALAXY["color"]["filter"].default:
-        die("this stack was shot through the LP filter; the galaxy recipe is for IR-cut stacks.\n"
-            "To use it anyway, name the filter for the colour calibration with --filter")
+    if mode in ("galaxy", "nebula") and is_dual_band(hdr, run) and settings["color"]["filter"] == BROADBAND["color"]["filter"].default:
+        die("this stack was shot through the LP filter; the %s recipe is for IR-cut stacks.\n"
+            "To use it anyway, name the filter for the colour calibration with --filter" % mode)
     if a.settings:
         print("Settings for %s %s (%s%s)" % (tname, run, mode, ", attempt %d" % base["number"] if base else ""))
         for step, names in TABLES[mode].items():
@@ -1463,12 +1739,16 @@ def main():
             raise
         siril = None
     st = os.stat(lin)
+    lp = find_lp(proc, run, settings["hydrogen"]["stack"]) if mode == "nebula" else None
+    lp_stat = os.stat(lp[1]) if lp else None
     siril_version = version_of(siril) if siril else ""
     steps = plan(mode, settings, sensor, [os.path.basename(lin), st.st_size, st.st_mtime_ns], siril_version,
-                 (edited[0], file_digest(edited[1])) if edited else None)
+                 (edited[0], file_digest(edited[1])) if edited else None,
+                 [os.path.basename(lp[1]), lp_stat.st_size, lp_stat.st_mtime_ns] if lp else None)
     key = digest(steps[-1]["key"], settings["stars"])
     folder = os.path.join(a.work, "process", tname, run)
     work = Work(folder, siril, sensor)
+    work.lp = lp
     done = work.stored(steps, a.start)
     changes = differences(settings, before)
     if edited and a.edited:

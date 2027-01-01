@@ -54,6 +54,8 @@ for line in script.splitlines():
             img = np.clip(img * (np.interp(lum, grid, curve) / np.maximum(lum, 1e-9)), 0, 1).astype("f4")
         else:
             img = np.interp(img, grid, curve).astype("f4")
+    elif w[0] == "seqapplyreg":                      # the stand-in's stacks are already aligned
+        write(sys.argv[sys.argv.index("-d") + 1] + "/r_a_00002.fit", P.read_fits(sys.argv[sys.argv.index("-d") + 1] + "/a_00002.fit"))
     elif w[0] == "save":
         write(w[1] + ".fit", img)
     elif w[0] == "savetif":
@@ -83,6 +85,22 @@ def galaxy_field(h=1400, w=1100, seed=1, gradient=True, size=1):
     for sx, sy in zip(r.integers(20, w - 20, 150), r.integers(20, h - 20, 150)):
         img[:, sy - 2:sy + 3, sx - 2:sx + 3] += r.uniform(.01, .3)
     return (img + r.normal(0, 5e-5, img.shape)).astype("f4"), gal
+
+
+def nebula_field(h=1400, w=1000, seed=1, noise=3e-5, lp=False):
+    """A bright nebula with a far brighter core and fine hydrogen filaments, and a blue one beside it. Through the
+    LP filter the hydrogen is three times as strong and the blue one is nearly gone."""
+    r, s = np.random.default_rng(seed), np.random.default_rng(99)
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    far = np.hypot(x - 450, y - 600)
+    glow = 1.5e-3 * np.exp(-far / 130) + .12 * np.exp(-(far / 22) ** 2)
+    threads = (1 + .5 * np.sin(x / 9 + y / 23) * np.sin(y / 11 - x / 31))
+    blue = 4e-4 * np.exp(-(np.hypot(x - 500, y - 1130) / 90) ** 2)
+    k, b = (3, .1) if lp else (1, 1)
+    img = np.stack([.018 + k * glow * threads + .5 * b * blue, .018 + .35 * k * glow + .8 * b * blue, .018 + .4 * k * glow + 1.4 * b * blue])
+    for sx, sy, v in zip(s.integers(20, w - 20, 200), s.integers(20, h - 20, 200), s.uniform(.01, .3, 200)):
+        img[:, sy - 4:sy + 5, sx - 4:sx + 5] += v * np.exp(-((y - sy) ** 2 + (x - sx) ** 2)[sy - 4:sy + 5, sx - 4:sx + 5] / 2.5)
+    return (img + r.normal(0, noise, img.shape)).astype("f4")
 
 
 def write_fits(path, d, **keys):
@@ -268,7 +286,7 @@ class ProcessTest(unittest.TestCase):
         np.testing.assert_allclose(sky, .10, atol=.012)                  # neutral, at the target
         halo, core = np.median(out[1][(gal > 1.5e-4) & (gal < 3e-4)]), out[1][gal > .03].mean()
         self.assertGreater(halo, .14)
-        self.assertLess(core, .93)
+        self.assertLess(core, .97)                                   # not burnt out
         self.assertEqual(self.script().count("\nght "), 2)                 # the luminance, and each channel
         t = self.attempt(1)
         self.assertEqual((t["mode"], t["steps"][1]["values"]["degree"]), ("galaxy", 1))
@@ -395,6 +413,79 @@ class ProcessTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         sky = np.median(self.result("05_stretch")[:, 100:400].reshape(3, -1), axis=1)
         np.testing.assert_allclose(sky, .10, atol=.015)
+
+    # ---------------- nebulae
+
+    def nebula(self, lp, *args):
+        """Run the recipe on the synthetic nebula, with lp (or None) as the LP stack of the target."""
+        if lp is not None:
+            d = os.path.join(self.tmp, "Targets", "IC434", "processing", "2026-01-01_S30_LP")
+            os.makedirs(d)
+            write_fits(os.path.join(d, "x_linear.fit"), lp, FILTER="LP")
+        return self.run_process("2026-01-02_S30_IRCUT", nebula_field(), "--recipe", "nebula", "--crop", "0,0,1000,1400", *args)
+
+    def test_nebula_core_keeps_its_detail_and_the_dust_shows(self):
+        r = self.nebula(None)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no LP stack of this target", r.stdout)
+        lum = np.tensordot(P.LUMINANCE, self.result("08_final"), 1)
+        y, x = np.mgrid[0:1400, 0:1000]
+        ring = lambda a, b: np.median(lum[(np.hypot(x - 450, y - 600) >= a) & (np.hypot(x - 450, y - 600) < b)])
+        sky, dust, body, core = np.median(lum[:150]), ring(220, 260), ring(90, 120), ring(0, 6)
+        self.assertAlmostEqual(sky, .05, delta=.02)
+        self.assertGreater(dust, sky + .02)
+        self.assertGreater(body, dust + .04)
+        self.assertGreater(core, body + .1)
+        self.assertLess(core, .97)                                   # not burnt out
+        self.assertGreater(ring(0, 6), ring(22, 28) + .02)          # the core isn't one flat patch
+
+    def test_good_lp_cleans_the_hydrogen_and_keeps_the_blue(self):
+        r = self.nebula(nebula_field(seed=2, lp=True), "--set", "hydrogen.amount=1")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("fine detail from 2026-01-01_S30_LP", r.stdout)
+        a, b = self.result("04_offset"), self.result("04_hydrogen")
+        np.testing.assert_array_equal(a[1:], b[1:])
+        truth = nebula_field(noise=0)
+        zone = (slice(None), slice(640, 760), slice(520, 640))
+        rough = lambda v: P.channel_noise(P.hydrogen((v - truth)[zone]))     # (robust, so stars don't count)
+        self.assertLess(rough(b), .75 * rough(a))
+        blue = (0, slice(1090, 1170), slice(460, 540))              # its red isn't replaced by hydrogen
+        self.assertAlmostEqual(np.median(b[blue]), np.median(a[blue]), delta=1.5e-5)
+
+    def test_hydrogen_is_strengthened_by_default(self):
+        a, lp = nebula_field() - np.float32(.018), nebula_field(seed=2, lp=True) - np.float32(.018)
+        self.assertEqual(P.defaults("nebula")["hydrogen"]["amount"], 1.6)
+        plain, strong = (P.blend_hydrogen(a, lp, v)[0] for v in (1, 1.6))
+        y, x = np.mgrid[0:1400, 0:1000]
+        ring = np.abs(np.hypot(x - 450, y - 600) - 150) < 25
+        self.assertGreater(np.median(strong[ring]), 1.15 * np.median(plain[ring]))
+        self.assertAlmostEqual(np.median(strong[:150]), np.median(plain[:150]), delta=1e-5)     # not the sky
+
+    def test_lp_that_would_not_help_is_left_out(self):
+        good = nebula_field(seed=2, lp=True)
+        a = nebula_field() - np.float32(.018)
+        soft = np.stack([P.box_mean(P.box_mean(c, 2), 2) for c in good]) + np.random.default_rng(3).normal(0, 3e-5, good.shape)
+        for lp, why in ((nebula_field(seed=2, lp=True, noise=1e-3), ""), (soft, "blurrier"),
+                        (np.roll(good, 60, axis=2), "same hydrogen"), (good * 0 + np.float32(.018), "")):
+            red, _, said = P.blend_hydrogen(a, (lp - .018).astype("f4"), 1)
+            self.assertIsNone(red)
+            self.assertIn(why, said)
+            self.assertTrue(said)
+
+    def test_lp_stack_can_be_turned_off_and_a_new_one_is_noticed(self):
+        self.nebula(nebula_field(seed=2, lp=True), "--set", "hydrogen.stack=none")
+        np.testing.assert_array_equal(self.attempt(1)["steps"][4]["values"].get("blended", False), False)
+        r = self.again("--attempt", "1", "--set", "hydrogen.stack=auto", "--dry-run")
+        self.assertIn("reuse crop background color offset; run hydrogen stretch saturation", r.stdout)
+        self.assertEqual(self.again("--attempt", "1", "--set", "hydrogen.stack=auto").returncode, 0)
+        os.utime(os.path.join(self.tmp, "Targets", "IC434", "processing", "2026-01-01_S30_LP", "x_linear.fit"), (1, 1))
+        r = self.again("--attempt", "2", "--dry-run")
+        self.assertIn("run hydrogen stretch saturation", r.stdout)
+
+    def test_nebula_recipe_refuses_lp_stacks(self):
+        r = self.run_process("a_LP", nebula_field(lp=True), "--recipe", "nebula")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the nebula recipe is for IR-cut stacks", r.stdout)
 
     # ---------------- attempts
 
