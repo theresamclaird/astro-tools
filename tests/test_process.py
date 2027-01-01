@@ -66,12 +66,12 @@ def field(h=1400, w=1000, seed=1):
     return (img + r.normal(0, 3e-5, img.shape)).astype("f4")
 
 
-def galaxy_field(h=1400, w=1100, seed=1, gradient=True):
+def galaxy_field(h=1400, w=1100, seed=1, gradient=True, size=1):
     """(image, the galaxy alone): a tilted disk with a wide faint halo, a bright core, stars and a sloping sky."""
     r = np.random.default_rng(seed)
     y, x = np.mgrid[0:h, 0:w].astype(float)
     u, v = (x - 560) * .8 + (y - 680) * .6, (y - 680) * .8 - (x - 560) * .6
-    rad = np.hypot(u / 230, v / 75)
+    rad = np.hypot(u / 230, v / 75) / size
     gal = 4e-3 * np.exp(-rad * 1.9) + 4e-4 * np.exp(-rad * .9) + .05 * np.exp(-rad * 14)
     sky = .018 + (gradient * (4e-4 * x / w - 5e-4 * y / h))
     img = np.stack([sky * k + gal * c for k, c in ((1.03, 1.1), (1, 1), (.98, .85))])
@@ -244,7 +244,7 @@ class ProcessTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("subsky", self.script())
         out = self.result("02_bg").mean(axis=0)
-        x, y, w, h = P.auto_crop(img)
+        x, y, w, h = P.galaxy_crop(img)
         gal = gal[y:y + h, x:x + w]
         sky = np.median(out[gal < 2e-5])
         for low, high in ((1e-4, 2e-4), (3e-4, 6e-4)):                   # faint halo, outer disk
@@ -257,7 +257,7 @@ class ProcessTest(unittest.TestCase):
         img, gal = galaxy_field()
         r = self.run_process("a_IRCUT", img, "--recipe", "galaxy")
         out = self.result("05_stretch")
-        x, y, w, h = P.auto_crop(img)
+        x, y, w, h = P.galaxy_crop(img)
         gal = gal[y:y + h, x:x + w]
         sky = np.median(out[:, gal < 1e-5], axis=1)
         np.testing.assert_allclose(sky, .10, atol=.012)                  # neutral, at the target
@@ -273,6 +273,28 @@ class ProcessTest(unittest.TestCase):
         r = self.again("--attempt", "1", "--sky", "0.1")
         self.assertIn("reuse crop background color offset stretch; run sky saturation", r.stdout)
         self.assertIn("no black point needed", r.stdout)
+
+    def test_galaxy_crop_drops_shallow_panels_but_not_the_galaxy(self):
+        img, gal = galaxy_field(size=.4)
+        r = np.random.default_rng(8)
+        img[:, 1250:] += r.normal(0, 4e-4, img[:, 1250:].shape).astype("f4")           # a shallow panel
+        x, y, w, h = P.galaxy_crop(img)
+        self.assertLess(y + h, 1290)
+        self.assertGreater(h, 1000)
+        img[:, :, 660:] += r.normal(0, 4e-4, img[:, :, 660:].shape).astype("f4")       # now it reaches into the galaxy
+        dx, _, dw, _ = P.deep_crop(img)
+        x, y, w, h = P.galaxy_crop(img)
+        edge = np.nonzero((gal > 3e-4).any(axis=0))[0][-1]
+        self.assertLess(dx + dw, edge)
+        self.assertGreater(x + w, edge)
+
+    def test_galaxy_background_curves_when_a_plane_is_not_enough(self):
+        img, gal = galaxy_field()
+        x = np.linspace(-1, 1, img.shape[2])
+        img += (1e-4 * x * x).astype("f4")                               # broad, and twice one pixel's noise at the edge
+        r = self.run_process("a_IRCUT", img, "--recipe", "galaxy")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.attempt(1)["steps"][1]["values"]["degree"], 2)
 
     def test_galaxy_recipe_carries_over_and_resumes(self):
         self.run_process("a_IRCUT", galaxy_field()[0], "--recipe", "galaxy")

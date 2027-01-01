@@ -497,6 +497,9 @@ fields, so there is little real sky to measure:
 the assumption that most of the field is sky: automatic background samples land on its halo
 and subtract it, and the sky comes out too dark for the outer disk to show.
 
+- **crop:** the well-covered area, as `--crop deep`, but widened where that would cut into the
+  galaxy. Shallow outer mosaic panels upset the background and weaken the stretch.
+  `--crop auto` keeps everything that has data;
 - **background:** finds the galaxy, keeps clear of it by `background.margin` (0.15 of its
   size) to allow for halo too faint to see, and fits the sky that is left. A plane, or a
   curve where a plane isn't enough;

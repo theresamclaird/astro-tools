@@ -43,7 +43,8 @@ Shortcuts for common settings:
   --crop   (crop.area) crop rectangle in Siril's pixels, or "deep": the largest rectangle
            with nearly the lowest noise, which drops the shallow outer panels and seams
            when single-panel and mosaic nights are stacked together
-           (default: trim the empty canvas edges)
+           (default: trim the empty canvas edges; the galaxy recipe uses "galaxy", which is
+           "deep" widened where that would cut into the galaxy)
   --sensor / --filter / --whiteref
            (color.*) SPCC settings (defaults: the sensor of the scope named in the
            stack's header, "UV/IR Block", "Average Spiral Galaxy"). Must match Siril's
@@ -89,6 +90,7 @@ Dual-band mode (nights shot through the LP filter) differs in these steps:
   saturation  on reds only
 
 The galaxy recipe differs from broadband in these steps:
+  crop        the well-covered area, widened where that would cut into the galaxy
   background  a surface fitted only to sky outside the galaxy and its faint halo. Siril's
               automatic samples land on the halo and subtract part of it
   offset      black point set separately for each channel from the same sky, so it is neutral
@@ -392,6 +394,9 @@ SKY_BLOCK = 32
 # Fitted to two hand-made M31 images (October and December 2026), which one rule matches to within
 # 0.03 from the faint halo to the core: black point 8 noise units below the sky, SP 3 above it, b 6
 GALAXY_SP = 3.0
+# A plane is good enough when it leaves broad unevenness below this much of a single pixel's noise.
+# The eye sees wide, smooth unevenness far below the noise: 0.35 showed on a Texas M31
+PLANE_ENOUGH = 0.3
 GALAXY_LIMITS = ((99, 1.0), (99.9, 0.88))
 
 
@@ -464,6 +469,25 @@ def sky_around_galaxy(med, gap, degree, margin):
             break
         out, sky = now, ~now
     return sky, galaxy
+
+
+def galaxy_crop(data):
+    """The well-covered area (deep_crop), widened where that would cut into the galaxy."""
+    ax, ay, aw, ah = auto_crop(data)
+    try:
+        x, y, w, h = deep_crop(data)
+    except SystemExit:                               # nothing stands out as deep: keep all that has data
+        return ax, ay, aw, ah
+    _, galaxy = sky_around_galaxy(*sky_blocks(data[:, ay:ay + ah, ax:ax + aw]), 1, 0.15)
+    if galaxy.any():
+        rows, cols = np.nonzero(galaxy.any(axis=1))[0], np.nonzero(galaxy.any(axis=0))[0]
+        room = int(np.ceil(0.25 * galaxy.sum() ** 0.5))
+        x0, x1 = (ax + SKY_BLOCK * int(v) for v in (cols[0] - room, cols[-1] + 1 + room))
+        y0, y1 = (ay + SKY_BLOCK * int(v) for v in (rows[0] - room, rows[-1] + 1 + room))
+        x1, y1 = max(x + w, min(x1, ax + aw)), max(y + h, min(y1, ay + ah))
+        x, y = min(x, max(x0, ax)), min(y, max(y0, ay))
+        w, h = x1 - x, y1 - y
+    return x, y, w, h
 
 
 def sky_surface(med, sky, degree):
@@ -539,6 +563,10 @@ def area(s):
     return [x, y, w, h]
 
 
+def galaxy_area(s):
+    return s if s == "galaxy" else area(s)
+
+
 def band(s):
     try:
         return list(passband(s))
@@ -593,7 +621,7 @@ DUAL = {
     "stars": STARS,
 }
 GALAXY = {
-    "crop": CROP,
+    "crop": {"area": S("galaxy", galaxy_area, "galaxy (deep, but never cutting into the galaxy), auto, deep, or X,Y,W,H")},
     "background": {"degree": S("auto", or_auto(number(0, 4, int)), "polynomial degree; auto picks 1 or 2; 0 skips the step"),
                    "margin": S(0.15, number(0, 2), "how far past the visible galaxy to stay clear, as a fraction of its size")},
     "color": BROADBAND["color"],
@@ -653,7 +681,7 @@ def differences(new, old):
 def crop_step(work, prev, s):
     data = read_fits(prev)
     fixed = isinstance(s["area"], list)
-    x, y, w, h = s["area"] if fixed else deep_crop(data) if s["area"] == "deep" else auto_crop(data)
+    x, y, w, h = s["area"] if fixed else {"auto": auto_crop, "deep": deep_crop, "galaxy": galaxy_crop}[s["area"]](data)
     work.note("01 crop: x=%d y=%d w=%d h=%d (from %dx%d)" % (x, y, w, h, data.shape[2], data.shape[1]))
     # Siril's crop y can count from the top or the bottom of the array depending on the
     # file's row order. A rectangle you give is in Siril's own coordinates; for a measured
@@ -842,7 +870,7 @@ def galaxy_background_step(work, prev, s):
     if degree == "auto":                             # a curve only if a plane leaves unevenness you could see
         both = tries[1][0] & tries[2][0]
         flat, curved = (float(np.std(fits[d][1][both])) for d in (1, 2))
-        degree = 2 if flat > 1.25 * curved and flat > 0.75 * pixel_noise(data) else 1
+        degree = 2 if flat > 1.25 * curved and flat > PLANE_ENOUGH * pixel_noise(data) else 1
     sky, galaxy = tries[degree]
     work.set_sky(sky)
     work.values.update(degree=degree, sky_share=float(sky.mean()), galaxy_share=float(galaxy.mean()))
